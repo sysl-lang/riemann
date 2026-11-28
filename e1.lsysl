@@ -1,0 +1,200 @@
+# The exponential integral in the complex plane
+
+Riemann's formula for the prime-counting function has a term $\operatorname{li}(x^{\rho})$ for
+every zero $\rho$ of $\zeta$. The logarithmic integral of a complex power is not what its name
+suggests, a function of the number $x^{\rho}$; it is a function of the exponent $\rho \ln x$, and
+the function is the exponential integral. This file computes it.
+
+    import sysl.math.complex.Complex
+    import sysl.math.Float
+    import sysl.math.pi
+
+## $E_1$
+
+For $z$ off the negative real axis,
+
+$$
+E_1(z) = \int_z^{\infty} \frac{e^{-w}}{w}\, dw ,
+$$
+
+the path running to $+\infty$ without crossing the cut $(-\infty, 0]$. Two expansions cover the
+plane between them.
+
+### The power series
+
+Expanding $e^{-w}$ and integrating term by term from the logarithmic singularity at the origin,
+
+$$
+E_1(z) = -\gamma - \ln z + \sum_{k \ge 1} \frac{(-1)^{k+1} z^{k}}{k \cdot k!} ,
+$$
+
+with $\gamma$ Euler's constant and $\ln$ the principal branch, whose cut is $E_1$'s own.
+
+    /** Euler's constant. */
+    const EULER_GAMMA: real = 0.5772156649015329
+
+The series converges everywhere, and is useless where it cancels. Its terms reach about
+$e^{|z|} / |z|$ in size while the sum is about $e^{-\operatorname{Re} z} / |z|$, so roughly
+$(|z| + \operatorname{Re} z) / \ln 10$ decimal digits are lost. On the negative real axis that is
+none at all, every term having the same sign; on the positive axis it is every digit by $z = 18$.
+
+The term $(-z)^{k} / k!$ is carried from one step to the next and divided by $k$ once more for the
+sum. The loop runs past the largest term, at $k \approx |z|$, before it trusts a small one.
+
+    /** E_1(z) by its power series: good where `|z| + Re z` is small. */
+    e1_series(z: Complex[real]) -> Complex[real]
+        var term: Complex[real] = Complex.one()
+        var sum: Complex[real] = Complex.zero()
+        var k = 1.0
+
+        while k < 1000.0
+            term = term * (-z) / k
+
+            val piece = term / k
+
+            sum = sum + piece
+
+            if k > z.abs() && piece.abs() <= 1.0e-17 * sum.abs() then break
+
+            k += 1.0
+
+        -(z.ln()) - EULER_GAMMA - sum
+    end e1_series
+
+### The continued fraction
+
+Away from the origin and the cut, $E_1$ has the continued fraction (Abramowitz and Stegun 5.1.22,
+in its even contraction)
+
+$$
+E_1(z) = e^{-z} \cfrac{1}{z + 1 - \cfrac{1^{2}}{z + 3 - \cfrac{2^{2}}{z + 5 - \cdots}}} ,
+$$
+
+with partial numerators $a_i = -i^{2}$ and denominators $b_i = z + 2i + 1$. It has no cancellation
+to speak of: the factor $e^{-z}$ carries the size of the answer and the fraction is of order
+$1/z$.
+
+It is evaluated from the front by the modified Lentz algorithm, which carries the ratios
+$C_i = A_i / A_{i-1}$ and $D_i = B_{i-1} / B_i$ of consecutive convergents' numerators and
+denominators:
+
+$$
+D_i = \frac{1}{b_i + a_i D_{i-1}}, \qquad C_i = b_i + \frac{a_i}{C_{i-1}}, \qquad
+h_i = h_{i-1}\, C_i D_i ,
+$$
+
+stopping when $C_i D_i$ is within $10^{-16}$ of one.
+
+    /** E_1(z) by its continued fraction: good away from the origin and the negative real axis. */
+    e1_fraction(z: Complex[real]) -> Complex[real]
+        var b = z + 1.0
+        var c: Complex[real] = Complex.from_real(1.0e300)
+        var d = b.recip()
+        var h = d
+        var i = 1.0
+
+        while i < 5000.0
+            val a = -(i * i)
+
+            b = b + 2.0
+            d = (d * a + b).recip()
+            c = b + c.recip() * a
+
+            val delta = c * d
+
+            h = h * delta
+
+            if (delta - 1.0).abs() < 1.0e-16 then break
+
+            i += 1.0
+
+        h * (-z).exp()
+    end e1_fraction
+
+### Choosing between them
+
+The series is used where it loses little, $|z| + \operatorname{Re} z < 3$, which costs at most
+$3 / \ln 10 \approx 1.3$ digits; the fraction everywhere else. The region of the series is a
+parabola opening to the left around the negative real axis, which is exactly where the fraction
+converges slowly or not at all, so each covers the other's weakness.
+
+    /** E_1(z), for any z off the cut along the negative real axis. */
+    e1(z: Complex[real]) -> Complex[real] =
+        if z.abs() + z.re < 3.0 then e1_series(z) else e1_fraction(z)
+
+## $\operatorname{Ei}$ and $\operatorname{li}$ on the real line
+
+For real $x > 0$ the exponential integral is a principal value,
+
+$$
+\operatorname{Ei}(x) = \mathrm{p.v.}\!\int_{-\infty}^{x} \frac{e^{w}}{w}\, dw
+ = \gamma + \ln x + \sum_{k \ge 1} \frac{x^{k}}{k \cdot k!} ,
+$$
+
+a series of positive terms with nothing to cancel. The logarithmic integral is the same function of
+the logarithm,
+
+$$
+\operatorname{li}(x) = \mathrm{p.v.}\!\int_0^{x} \frac{dt}{\ln t} = \operatorname{Ei}(\ln x)
+\qquad (x > 1) ,
+$$
+
+so $\operatorname{li}(2) = 1.04516\ldots$ and $\operatorname{li}$ vanishes at
+$\mu = 1.45136\ldots$, the Ramanujan–Soldner constant.
+
+    /** Ei(x) for x above zero. */
+    ei(x: real) -> real
+        var term = 1.0
+        var sum = 0.0
+        var k = 1.0
+
+        while k < 1000.0
+            term *= x / k
+            sum += term / k
+
+            if k > x && term / k <= 1.0e-17 * sum then break
+
+            k += 1.0
+
+        EULER_GAMMA + x.ln() + sum
+    end ei
+
+    /** li(x), the principal value of the integral of 1 / ln t from 0 to x, for x above 1. */
+    li(x: real) -> real = ei(x.ln())
+
+## $\operatorname{li}(x^{\rho})$
+
+In Riemann's formula $\operatorname{li}(x^{\rho})$ means $\operatorname{Ei}(\rho \ln x)$, the
+analytic continuation of $\operatorname{Ei}$ from the positive real axis into the upper and lower
+half planes. Rotating the path of integration in the definition of $E_1$ gives the continuation,
+
+$$
+\operatorname{Ei}(z) = -E_1(-z) + i \pi \operatorname{sgn}(\operatorname{Im} z)
+\qquad (\operatorname{Im} z \ne 0) ,
+$$
+
+the term $\pm i\pi$ being the half-residue picked up at the origin. The zeros come in conjugate
+pairs $\rho = \tfrac12 \pm i\gamma$, and with $L = \ln x$ the two terms of a pair are conjugates
+too, so their sum is real and the $\pm i \pi$ cancel:
+
+$$
+\operatorname{li}(x^{\rho}) + \operatorname{li}(x^{\bar\rho})
+ = 2 \operatorname{Re} \operatorname{Ei}(\rho L)
+ = -2 \operatorname{Re} E_1\left( -\tfrac{L}{2} - i \gamma L \right) .
+$$
+
+The argument has real part $-L/2$ and imaginary part of size $\gamma L \ge 14.13 \ln 2 > 9$, so it
+is never near the cut.
+
+    /** `li(x^rho) + li(x^conj(rho))` for the zero `1/2 + i gamma`, with `l = ln x`. */
+    li_zero_pair(l: real, gamma: real) -> real = -2.0 * e1(Complex(-0.5 * l, -gamma * l)).re
+
+## References
+
+- M. Abramowitz and I. A. Stegun, *Handbook of Mathematical Functions*, National Bureau of
+  Standards, 1964: chapter 5, the series 5.1.11, the continued fraction 5.1.22 and the tables the
+  tests quote.
+- W. H. Press, S. A. Teukolsky, W. T. Vetterling and B. P. Flannery, *Numerical Recipes*, 3rd
+  edition, Cambridge, 2007: §5.2, the modified Lentz algorithm.
+- H. Riesel and G. Göhl, "Some calculations related to Riemann's prime number formula",
+  *Mathematics of Computation* 24 (1970), 969–983: the meaning of $\operatorname{li}(x^{\rho})$.

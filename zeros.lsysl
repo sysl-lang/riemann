@@ -1,0 +1,430 @@
+# Finding the zeros, and proving none was missed
+
+A sign change of $Z$ proves a zero of $\zeta$ on the critical line. It proves nothing about zeros
+that were not seen: a pair too close for the sampling, or a zero off the line altogether. This file
+finds the sign changes, runs each down to the last bit, and then closes the gap with Turing's method,
+which turns a count of sign changes into a proof that the count is complete.
+
+    import sysl.buf.{Buf, buf}
+    import sysl.math.pi
+
+## Gram's law, Gram blocks and Rosser's rule
+
+At the Gram point $g_n$, where $\theta = n\pi$,
+
+$$
+Z(g_n) = (-1)^{n}\, \operatorname{Re} \zeta\left( \tfrac12 + i g_n \right) ,
+$$
+
+and the real part of $\zeta$ on the line is positive on average. A Gram point is called *good* when
+it is positive there, that is when $(-1)^{n} Z(g_n) > 0$. Between two consecutive good points $Z$
+changes sign, so there is a zero: this is Gram's law, and it holds more often than not. The first
+exception is $g_{126}$.
+
+A *Gram block* of length $L$ is the stretch $[g_j, g_{j+L})$ from one good Gram point to the next,
+with the $L - 1$ points between them bad. *Rosser's rule* says a block of length $L$ contains at
+least $L$ zeros. It is not a theorem, and Brent found its first exception far above any height
+reached here; Turing's method needs it only as something observed block by block, never as an
+assumption, and a block that does not show its zeros is reported as such.
+
+A block of length one has its zero bracketed by its two ends. In a longer block the samples at the
+Gram points show $L - 2$ sign changes, and the two missing zeros are a close pair inside one of the
+intervals. Each interval is therefore halved, and halved again, until $L$ changes are seen or the
+mesh is $1/1024$ of a Gram interval.
+
+    /** The finest a Gram interval is cut while looking for a block's zeros. */
+    private const FINEST: usize = 1024
+
+## Turing's method
+
+Write $N(T)$ for the number of zeros of $\zeta$ in the critical strip with $0 < \gamma \le T$, on
+the line or off it. At a Gram point the Riemann–von Mangoldt formula reads
+$N(g_n) = n + 1 + S(g_n)$, and Turing's idea is that $S$ cannot stay away from zero for long,
+because its integral is small: by Littlewood's theorem, made explicit by Turing and corrected by
+Lehman,
+
+$$
+\left| \int_{t_1}^{t_2} S(t)\, dt \right| \le A + B \ln t_2
+$$
+
+with small explicit constants $A$ and $B$.
+
+If $N(g_n)$ were larger than $n + 1$, then $S \ge 2$ at $g_n$ (the excess is even, zeros off the
+line coming in pairs), and a run of Gram blocks obeying Rosser's rule after $g_n$ would keep $S$
+at least that large on average, until the integral exceeded its bound. Brent's statement of the
+result is the one used here:
+
+> If $K$ consecutive Gram blocks with union $[g_n, g_p)$ satisfy Rosser's rule, where
+> $K \ge 0.0061 \ln^{2} g_p + 0.08 \ln g_p$, then
+> $N(g_n) \le n + 1$ and $N(g_p) \ge p + 1$.
+
+The run needed is short: one block at $t = 100$, two at $10^{4}$, three at $10^{6}$.
+
+    /** How many consecutive Gram blocks obeying Rosser's rule Turing's method asks for at height `t`. */
+    turing_blocks(t: real) -> int
+        val l = t.ln()
+
+        int((0.0061 * l * l + 0.08 * l).ceil())
+
+## A certified window
+
+Take good Gram points $g_a < g_b$, a run of $K$ Rosser blocks ending at $g_a$ and another starting
+at $g_b$. The theorem gives $N(g_a) \ge a + 1$ from the first run and $N(g_b) \le b + 1$ from the
+second, so
+
+$$
+N(g_b) - N(g_a) \le b - a .
+$$
+
+If $b - a$ sign changes of $Z$ have been found in $(g_a, g_b]$, there are at least that many zeros
+on the line there, so equality holds everywhere: $N(g_a) = a + 1$, $N(g_b) = b + 1$, every zero of
+$\zeta$ with $g_a < \gamma \le g_b$ is one of those found, each is simple, and each has real part
+exactly $\tfrac12$. The zeros found are then numbers $a + 2$ to $b + 1$ in the list of all zeros.
+
+    /** The zeros of a stretch of the critical line, and whether Turing's method closed it. */
+    struct Window
+        /** The number, counted from 1, of the first zero in `zeros`. */
+        first: int
+        /** Every zero of Z found between the two good Gram points, ascending. */
+        zeros: []const real
+        /** The Gram indices of those two points. */
+        from: int
+        to: int
+        /** Whether the count is proved. */
+        certified: bool
+        /** How many Gram blocks did not show their length in sign changes. */
+        short_blocks: int
+
+## The finder
+
+The Riemann–Siegel remainder kept in `siegel.lsysl` is bounded by $0.017\, t^{-11/4}$, which
+reaches $10^{-10}$ at $t = 1000$. Below that height $Z$ is taken from $\zeta$ itself by
+Euler–Maclaurin summation, which costs a few hundred terms there; above it, from the formula.
+
+    /** Below this height Z is taken from zeta itself. */
+    const SLOW_BELOW: real = 1000.0
+
+    /** A zero finder: the Riemann–Siegel tables. */
+    struct Zeros
+        rs: Siegel
+
+        /** Z(t): from zeta itself low down, by the Riemann–Siegel formula above. */
+        z(self, t: real) -> real = if t < SLOW_BELOW then z_slow(t) else self.rs.z(t)
+
+A Gram point is good when $(-1)^{n} Z(g_n) > 0$.
+
+        /** Whether the Gram point of index `n`, where Z is `value`, is a good one. */
+        good(self, n: int, value: real) -> bool = if n % 2 == 0 then value > 0.0 else value < 0.0
+
+        /** The first good Gram index above `n`. */
+        next_good(self, n: int) -> int
+            var i = n + 1
+
+            while !self.good(i, self.z(gram(i))) do i += 1
+
+            i
+
+The point $g_{-1} \approx 9.67$ is good, and no zero lies below it: $Z$ is negative from $0$ to the
+first zero at $14.13$. It is where every count from the bottom starts.
+
+        /** The last good Gram index below `n`, or -1. */
+        previous_good(self, n: int) -> int
+            var i = n - 1
+
+            while i > -1 && !self.good(i, self.z(gram(i))) do i -= 1
+
+            i.max(-1)
+
+### Brent's method
+
+A bracket $[a, b]$ with $Z(a) Z(b) < 0$ is narrowed by Brent's method: inverse quadratic
+interpolation through the three most recent points when it lands inside the bracket and is
+converging, the secant when only two points are distinct, and bisection whenever either is refused.
+It keeps the bracket throughout, so it cannot leave the zero it was given, and converges
+superlinearly on a simple one.
+
+With $b$ the best point so far, $c$ the other end of the bracket and $a$ the previous iterate, write
+$s = f_b / f_a$, $q = f_a / f_c$, $r = f_b / f_c$ and $m = (c - b)/2$. The interpolated step is
+$P / Q$ with
+
+$$
+P = s \left( 2 m\, q (q - r) - (b - a)(r - 1) \right), \qquad Q = (q - 1)(r - 1)(s - 1) ,
+$$
+
+reducing to the secant $P = 2 m s$, $Q = 1 - s$ when $a = c$. It is accepted when
+$2P < \min\left( 3 m Q - |\delta Q|,\; |e Q| \right)$, where $e$ is the step before last and $\delta$
+the tolerance: inside the bracket, and shrinking at least by half every two steps.
+
+The tolerance is $\delta = 2 \varepsilon |b|$, two units in the last place of the zero, and the
+iteration stops when the half-width $|m|$ of the bracket is no more than that. A zero is therefore
+located to the full precision of a binary64 *as a zero of the computed function*; how close the
+computed function is to $Z$ is the evaluator's affair.
+
+        /** The zero of Z between `a0` and `b0`, where it takes the values `fa0` and `fb0` of
+         * opposite sign.
+         */
+        root(self, a0: real, b0: real, fa0: real, fb0: real) -> real
+            var a = a0
+            var b = b0
+            var fa = fa0
+            var fb = fb0
+            var c = a
+            var fc = fa
+            var d = b - a
+            var e = d
+
+            for _ in 0..<200
+
+If the newest point and $c$ have the same sign, the zero is between the newest and the previous
+one: that pair becomes the bracket.
+
+                if (fb > 0.0) == (fc > 0.0)
+                    c = a
+                    fc = fa
+                    d = b - a
+                    e = d
+
+$b$ is kept as the end with the smaller $|f|$.
+
+                if fc.abs() < fb.abs()
+                    a = b
+                    b = c
+                    c = a
+                    fa = fb
+                    fb = fc
+                    fc = fa
+
+                val tolerance = 2.0 * real.epsilon() * b.abs()
+                val m = 0.5 * (c - b)
+
+                if m.abs() <= tolerance || fb == 0.0 then break
+
+                if e.abs() >= tolerance && fa.abs() > fb.abs()
+                    val s = fb / fa
+                    var p = 0.0
+                    var q = 0.0
+
+                    if a == c
+                        p = 2.0 * m * s
+                        q = 1.0 - s
+                    else
+                        val r = fb / fc
+                        val t = fa / fc
+
+                        p = s * (2.0 * m * t * (t - r) - (b - a) * (r - 1.0))
+                        q = (t - 1.0) * (r - 1.0) * (s - 1.0)
+
+                    if p > 0.0 then q = -q
+
+                    p = p.abs()
+
+                    if 2.0 * p < (3.0 * m * q - (tolerance * q).abs()).min_num((e * q).abs())
+                        e = d
+                        d = p / q
+                    else
+                        d = m
+                        e = m
+                else
+                    d = m
+                    e = m
+
+The step is taken, but never one smaller than the tolerance.
+
+                a = b
+                fa = fb
+                b += if d.abs() > tolerance then d elif m > 0.0 then tolerance else -tolerance
+                fb = self.z(b)
+
+            b
+        end root
+
+### The zeros of one Gram block
+
+        /** How many times consecutive samples differ in sign. */
+        changes(self, values: []const real) -> usize
+            var n = 0
+
+            for k in 0..<values.len - 1
+                if (values[k] > 0.0) != (values[k + 1] > 0.0) then n += 1
+
+            n
+
+The block is found by walking Gram points from the good one it starts at until the next good one.
+
+        /** The Gram block that starts at the good point `from`: its zeros are pushed onto `out`,
+         * and the answer is the index of the good point that ends it and how many sign changes
+         * it showed.
+         */
+        block(self, from: int, out: Buf[real]) -> (int, int)
+            val points: Buf[real] = buf()
+            val values: Buf[real] = buf()
+            var i = from
+
+            points.push(gram(i))
+            values.push(self.z(points[0]))
+
+            loop
+                i += 1
+
+                val g = gram(i)
+                val v = self.z(g)
+
+                points.push(g)
+                values.push(v)
+
+                if self.good(i, v) then break
+
+            val length = usize(i - from)
+            var ts: []const real = points.view()
+            var vs: []const real = values.view()
+
+Each sample interval is halved until the block shows its length in sign changes. Refinement keeps
+the samples already taken and evaluates $Z$ only at the new midpoints.
+
+            while self.changes(vs) < length && ts.len - 1 < length * FINEST
+                var finer_t: []real = [0.0; 2 * ts.len - 1]
+                var finer_v: []real = [0.0; 2 * ts.len - 1]
+
+                for k in 0..<ts.len
+                    finer_t[2 * k] = ts[k]
+                    finer_v[2 * k] = vs[k]
+
+                for k in 0..<ts.len - 1
+                    finer_t[2 * k + 1] = 0.5 * (ts[k] + ts[k + 1])
+                    finer_v[2 * k + 1] = self.z(finer_t[2 * k + 1])
+
+                ts = finer_t
+                vs = finer_v
+
+Every sign change is then a bracket for Brent's method.
+
+            var found = 0
+
+            for k in 0..<ts.len - 1
+                if (vs[k] > 0.0) != (vs[k + 1] > 0.0)
+                    out.push(self.root(ts[k], ts[k + 1], vs[k], vs[k + 1]))
+                    found += 1
+
+            (i, found)
+        end block
+
+### The window
+
+The window asked for, from Gram index `lo` to `hi`, is widened to the good points around it.
+
+        /** The zeros between Gram points `lo` and `hi`, with Turing's method run below and above. */
+        window(self, lo: int, hi: int) -> Window
+            val a = if lo <= -1 then -1 else self.previous_good(lo + 1)
+            val discard: Buf[real] = buf()
+            var short_blocks = 0
+            var certified = true
+
+**Below.** The run of blocks ending at $g_a$ is found by stepping back $K$ good points, then
+checked forward. Near the bottom the run reaches $g_{-1}$ before it has $K$ blocks, and there no
+theorem is needed: $N(g_{-1}) = 0$ by inspection, so $a + 1$ sign changes below $g_a$ give
+$N(g_a) \ge a + 1$ directly.
+
+            if a > -1
+                val wanted = turing_blocks(gram(a))
+                var start = a
+                var blocks = 0
+
+                while blocks < wanted && start > -1
+                    start = self.previous_good(start)
+                    blocks += 1
+
+                var at = start
+                var shown = 0
+
+                while at < a
+                    val (next, found) = self.block(at, discard)
+
+                    if found < next - at then short_blocks += 1
+
+                    shown += found
+                    at = next
+
+                if start > -1 && short_blocks > 0 then certified = false
+                if start == -1 && shown < a + 1 then certified = false
+
+**Between.** Block after block from $g_a$ until a good point at or beyond `hi`; that point is $g_b$,
+and the sign changes must number $b - a$.
+
+            val zeros: Buf[real] = buf()
+            var at = a
+
+            while at < hi
+                val (next, found) = self.block(at, zeros)
+
+                if found < next - at then short_blocks += 1
+
+                at = next
+
+            val b = at
+
+            if int(zeros.len()) != b - a then certified = false
+
+**Above.** Blocks from $g_b$ on, until there are as many as the theorem asks at the height reached.
+
+            var blocks = 0
+            var short_above = 0
+
+            while blocks < turing_blocks(gram(at))
+                val (next, found) = self.block(at, discard)
+
+                if found < next - at then short_above += 1
+
+                at = next
+                blocks += 1
+
+            if short_above > 0 then certified = false
+
+            Window(a + 2, zeros.view(), a, b, certified, short_blocks + short_above)
+        end window
+
+Zero number $n$ lies in $(g_a, g_b]$ as soon as $a + 2 \le n \le b + 1$, so zeros `first` to
+`first + count - 1` are inside the window from Gram index `first - 2` to `first + count - 2`.
+
+        /** Zeros `first` to `first + count - 1` of zeta, counted from 1. */
+        numbered(self, first: int, count: int) -> Window
+            val w = self.window(first - 2, first + count - 2)
+            val skip = usize(first - w.first)
+            val end = (skip + usize(count)).min(w.zeros.len)
+
+            Window(first, w.zeros[skip..<end], w.from, w.to, w.certified, w.short_blocks)
+
+For $N(T)$ itself the window runs from $g_{-1}$ to the first Gram point at or above $T$, which is
+the one whose index is $\lceil \theta(T) / \pi \rceil$, and the zeros found above $T$ are taken
+off the certified total.
+
+        /** N(T), by counting every zero up to T, and whether Turing's method proves the count. */
+        count(self, height: real) -> (int, bool)
+            var top = int((theta(height) / pi).ceil()).max(-1)
+
+            if gram(top) < height then top += 1
+
+            val w = self.window(-1, top)
+            var above = 0
+
+            for t in w.zeros
+                if t > height then above += 1
+
+            (int(w.zeros.len) - above, w.certified)
+        end count
+    end Zeros
+
+    /** A finder ready for heights up to `height`; beyond it the formula still runs, without its
+     * tables.
+     */
+    zeros(height: real) -> Zeros = Zeros(siegel(height * 1.2 + 1000.0))
+
+## References
+
+- A. M. Turing, "Some calculations of the Riemann zeta-function", *Proceedings of the London
+  Mathematical Society* (3) 3 (1953), 99–117.
+- R. S. Lehman, "On the distribution of zeros of the Riemann zeta-function", *Proceedings of the
+  London Mathematical Society* (3) 20 (1970), 303–320: the corrected constants.
+- R. P. Brent, "On the zeros of the Riemann zeta function in the critical strip", *Mathematics of
+  Computation* 33 (1979), 1361–1372: Gram blocks, Rosser's rule, and Theorem 3.2 as quoted.
+- R. P. Brent, *Algorithms for Minimization without Derivatives*, Prentice-Hall, 1973: the root
+  finder.

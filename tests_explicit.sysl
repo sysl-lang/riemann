@@ -1,0 +1,274 @@
+@tests
+
+// The exponential integral against published values, and the explicit formulas against the primes
+// themselves: psi and pi counted exactly by a sieve, the sums over zeros taken over Odlyzko's table
+// and over zeros this program found.
+
+import sysl.math.complex.Complex
+import sysl.math.Float
+import sysl.math.pi
+import sysl.text.{from_utf8, parse_real}
+
+private val TABLE_5000 = from_utf8(embed("data/zeros1-1-5000.txt")).unwrap()
+
+private table_zeros() -> []real
+    val rows = TABLE_5000.lines()
+    var values: []real = [0.0; rows.len]
+
+    for i in 0..<rows.len do values[i] = parse_real(rows[i]).unwrap()
+
+    values
+
+private near(got: real, want: real, tolerance: real) -> bool = (got - want).abs() <= tolerance
+
+// pi(n) and psi(n) for every n up to `limit`, by a sieve and by trial division.
+private struct Exact
+    primes: []int
+    psi: []real
+
+private exact(limit: int) -> Exact
+    var composite: []bool = [false; limit + 1]
+    var primes: []int = [0; limit + 1]
+    var psi: []real = [0.0; limit + 1]
+
+    for n in 2..limit
+        primes[n] = primes[n - 1]
+        psi[n] = psi[n - 1]
+
+        if !composite[n]
+            primes[n] += 1
+
+            for var m = n * n; m <= limit; m += n do composite[m] = true
+
+        // Lambda(n): ln p where n is a power of its smallest prime factor p.
+        var p = 2
+
+        while p * p <= n && n % p != 0 do p += 1
+
+        if p * p > n then p = n
+
+        var rest = n
+
+        while rest % p == 0 do rest /= p
+
+        if rest == 1 then psi[n] += real(p).ln()
+
+    Exact(primes, psi)
+
+// -- the exponential integral -------------------------------------------------------------------------
+
+@test("E_1 on the real axis is the table's: Abramowitz and Stegun, table 5.1")
+e1_real()
+    assert(near(e1(Complex(0.5, 0.0)).re, 0.5597735947761608, 1.0e-15))
+    assert(near(e1(Complex(1.0, 0.0)).re, 0.21938393439552029, 1.0e-15))
+    assert(near(e1(Complex(2.0, 0.0)).re, 0.04890051070806112, 1.0e-15))
+    assert(near(e1(Complex(10.0, 0.0)).re, 4.156968929685324e-6, 1.0e-19))
+    assert(e1(Complex(3.0, 0.0)).im == 0.0)
+
+@test("E_1 on the imaginary axis is the sine and cosine integrals: E_1(i) = -Ci(1) + i (Si(1) - pi/2)")
+e1_imaginary()
+    val got = e1(Complex(0.0, 1.0))
+
+    assert(near(got.re, -0.33740392290096813, 1.0e-15), got.to_string())
+    assert(near(got.im, 0.94608307036718301 - pi / 2.0, 1.0e-15), got.to_string())
+    assert(e1(Complex(0.0, -1.0)) == got.conj())
+
+@test("the series and the continued fraction agree where both are good, on either side of the seam")
+e1_seam()
+    val points = [Complex(1.0, 2.0), Complex(-2.0, 5.0), Complex(-1.0, 3.0), Complex(-10.0, 9.0),
+        Complex(2.5, 0.0), Complex(0.5, 3.0), Complex(-4.0, -7.0), Complex(1.5, -1.0)]
+
+    for z in points
+        val a = e1_series(z)
+        val b = e1_fraction(z)
+
+        assert((a - b).abs() <= 1.0e-12 * a.abs(), s"E_1($z) = $a, $b")
+
+@test("E_1 is the antiderivative of -e^-z / z: a central difference in each direction")
+e1_derivative()
+    val h = 1.0e-5
+
+    for z in [Complex(0.3, 0.4), Complex(-3.0, 12.0), Complex(-8.0, -40.0), Complex(4.0, 4.0), Complex(-0.35, 9.8)]
+        val want = -(-z).exp() / z
+        val along = (e1(z + h) - e1(z - h)) / (2.0 * h)
+        val across = (e1(z + Complex(0.0, h)) - e1(z - Complex(0.0, h))) / Complex(0.0, 2.0 * h)
+
+        assert((along - want).abs() <= 1.0e-8 * (1.0 + want.abs()), s"z = $z: $along, $want")
+        assert((across - want).abs() <= 1.0e-8 * (1.0 + want.abs()), s"z = $z: $across, $want")
+
+@test("Ei and li at the published values, and li vanishing at the Ramanujan-Soldner constant")
+li_published()
+    assert(near(ei(1.0), 1.8951178163559368, 2.0e-15))
+    assert(near(li(2.0), 1.0451637801174928, 2.0e-15))
+    assert(near(li(10.0), 6.1655995047872979, 1.0e-14))
+    assert(near(li(1000.0), 177.60965799015222, 1.0e-12))
+    assert(near(li(1.0e6), 78627.549159462181, 1.0e-9))
+    assert(near(li(1.4513692348833810), 0.0, 1.0e-15))
+
+@test("a pair of zeros contributes 2 Re Ei(rho ln x): the continuation of Ei agrees with its series")
+li_pair()
+    // Ei's own series converges for complex arguments too; at a modest height it keeps ten places.
+    val l = (3.0).ln()
+    val gamma = 14.134725141734693
+    val z = Complex(0.5 * l, gamma * l)
+    var term: Complex[real] = Complex.one()
+    var sum: Complex[real] = Complex.zero()
+
+    for k in 1..200
+        term = term * z / real(k)
+        sum = sum + term / real(k)
+
+    val direct = 2.0 * (z.ln() + sum + 0.5772156649015329).re
+
+    assert(near(li_zero_pair(l, gamma), direct, 1.0e-9), s"${li_zero_pair(l, gamma)}, $direct")
+
+// -- the Möbius function ----------------------------------------------------------------------------
+
+@test("the Möbius function on the first thirty integers")
+mobius_values()
+    val want = [1, -1, -1, 0, -1, 1, -1, 0, 0, 1, -1, 0, -1, 1, 1, 0, -1, 0, -1, 0, 1, 1, -1, 0, 0, 1, 0, 0,
+        -1, -1]
+
+    for i in 0..<want.len do assert_eq(mobius(int(i) + 1), want[i])
+
+// -- psi ----------------------------------------------------------------------------------------------
+
+@test("psi from 5000 zeros: ln 2520 at 10.5, and the mean of the two sides at a prime power")
+psi_small()
+    val e = explicit(table_zeros())
+
+    assert(near(e.psi(10.5, 1), (2520.0).ln(), 5.0e-4), e.psi(10.5, 1).to_string())
+    assert(near(e.psi(2.5, 1), (2.0).ln(), 5.0e-4))
+    // At 2, 3 and 8 the function jumps by ln 2, ln 3 and ln 2, and the formula gives the midpoint.
+    assert(near(e.psi(2.0, 1), 0.5 * (2.0).ln(), 2.0e-3))
+    assert(near(e.psi(3.0, 1), (2.0).ln() + 0.5 * (3.0).ln(), 2.0e-3))
+    assert(near(e.psi(8.0, 1), (420.0).ln() + 0.5 * (2.0).ln(), 2.0e-3))
+
+@test("psi from 5000 zeros is within 0.03 x ln^2(xT) / T of the exact psi at every half-integer to 10^4")
+psi_everywhere()
+    val zeros = table_zeros()
+    val e = explicit(zeros)
+    val x = exact(10000)
+    val height = zeros[zeros.len - 1]
+    var worst = 0.0
+
+    for n in 2..10000
+        val at = real(n) + 0.5
+        val l = (at * height).ln()
+
+        worst = worst.max_num((e.psi(at, 4) - x.psi[n]).abs() * height / (at * l * l))
+
+    assert(worst <= 0.03, worst.to_string())
+    // The bound is not slack by much: the worst case uses most of it.
+    assert(worst >= 0.01, worst.to_string())
+
+// -- J and pi -----------------------------------------------------------------------------------------
+
+@test("Riemann's J: one half at 2, and 4 + 2/2 + 1/3 at 10.5")
+big_j_small()
+    val e = explicit(table_zeros())
+
+    assert(near(e.big_j(2.0, 1), 0.5, 2.0e-3), e.big_j(2.0, 1).to_string())
+    assert(near(e.big_j(10.5, 1), 4.0 + 1.0 + 1.0 / 3.0, 5.0e-4), e.big_j(10.5, 1).to_string())
+
+@test("pi from 5000 zeros rounds to the exact pi at every half-integer up to 3000")
+pi_exact_to_3000()
+    val e = explicit(table_zeros())
+    val x = exact(3000)
+    var worst = 0.0
+
+    for n in 2..3000
+        val got = e.prime_pi(real(n) + 0.5, 4)
+
+        worst = worst.max_num((got - real(x.primes[n])).abs())
+        assert_eq(int(got.round()), x.primes[n])
+
+    assert(0.2 < worst < 0.45, worst.to_string())
+
+@test("pi from 5000 zeros stays within 0.03 x ln^2(xT) / (T ln x) up to 10^4, where it no longer always rounds right")
+pi_bound_to_10000()
+    val zeros = table_zeros()
+    val e = explicit(zeros)
+    val x = exact(10000)
+    val height = zeros[zeros.len - 1]
+    var worst = 0.0
+    var wrong = 0
+
+    for var n = 3001; n <= 10000; n += 7
+        val at = real(n) + 0.5
+        val l = (at * height).ln()
+        val error = (e.prime_pi(at, 4) - real(x.primes[n])).abs()
+
+        worst = worst.max_num(error * height * at.ln() / (at * l * l))
+
+        if error >= 0.5 then wrong += 1
+
+    assert(worst <= 0.03, worst.to_string())
+    assert(wrong > 0)
+
+@test("pi from 40,000 zeros found here is exact up to 10^4, and takes the mean at a prime")
+pi_exact_to_10000()
+    val w = zeros(34000.0).numbered(1, 40000)
+
+    assert(w.certified)
+
+    val e = explicit(w.zeros)
+    val x = exact(10000)
+
+    for var n = 5; n <= 10000; n += 10
+        assert_eq(int(e.prime_pi(real(n) + 0.5, cpu_count()).round()), x.primes[n])
+
+    for n in 9900..10000
+        assert_eq(int(e.prime_pi(real(n) + 0.5, cpu_count()).round()), x.primes[n])
+
+    assert_eq(x.primes[10000], 1229)
+    // 9973 is the 1229th prime: the formula gives the mean of 1228 and 1229 there.
+    assert(near(e.prime_pi(9973.0, cpu_count()), 1228.5, 0.2), e.prime_pi(9973.0, cpu_count()).to_string())
+    assert(near(e.prime_pi(100.5, 1), 25.0, 0.05))
+
+// -- the threaded sum ---------------------------------------------------------------------------------
+
+@test("the sum over zeros is the same number, bit for bit, on one thread and on many")
+threads_bit_for_bit()
+    val e = explicit(table_zeros())
+    val counts: []usize = [2, 3, 4, 7, 16]
+
+    for x in [10.5, 1000.0, 9999.5]
+        val serial_psi = e.psi(x, 1)
+        val serial_pi = e.prime_pi(x, 1)
+
+        for threads in counts
+            assert(e.psi(x, threads) == serial_psi, s"psi($x) on $threads threads")
+            assert(e.prime_pi(x, threads) == serial_pi, s"pi($x) on $threads threads")
+
+@test("the block sums are the same whoever computes them, and their count is the zeros over 1024, rounded up")
+block_sums_match()
+    val e = explicit(table_zeros())
+    val l = (500.0).ln()
+    val serial = e.block_sums(l, Psi, 1)
+    val threaded = e.block_sums(l, Psi, 5)
+
+    assert_eq(serial.len, 5)
+
+    for b in 0..<serial.len do assert(serial[b] == threaded[b])
+
+@test("the vector block is the scalar sum to rounding, and a block of odd length takes its tail in order")
+vector_block()
+    val all = table_zeros()
+    // 1027 zeros: one full block and a block of three, which is all scalar tail.
+    val e = explicit(all[..<1027])
+    val l = (77.0).ln()
+    var plain = 0.0
+
+    for i in 0..<1024 do plain += e.wc[i] * (e.gamma[i] * l).cos() + e.ws[i] * (e.gamma[i] * l).sin()
+
+    assert(near(e.psi_block(0, l), plain, 1.0e-13), s"${e.psi_block(0, l)}, $plain")
+
+    var tail = 0.0
+
+    for i in 1024..<1027
+        tail = (e.gamma[i] * l).cos().mul_add(e.wc[i], tail)
+        tail = (e.gamma[i] * l).sin().mul_add(e.ws[i], tail)
+
+    assert(e.psi_block(1, l) == tail)
+    assert_eq(e.block_sums(l, Psi, 2).len, 2)

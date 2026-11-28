@@ -1,0 +1,144 @@
+# $\zeta(s)$ in binary64, by Euler–Maclaurin summation
+
+This is the slow evaluator. It costs a number of terms proportional to $|s|$ where the
+Riemann–Siegel formula costs $\sqrt{t}$, and it earns its place by resting on nothing the fast
+formula rests on: it is the check on $Z(t)$, the source of $Z(t)$ at heights where the fast
+formula's remainder is not yet small, and the way to $\zeta$ off the critical line.
+
+    import sysl.math.complex.Complex
+    import sysl.math.Float
+    import sysl.math.pi
+
+## The formula
+
+For $\operatorname{Re} s > 1$, split the Dirichlet series at $N$ and apply the Euler–Maclaurin
+summation formula to the tail $\sum_{n \ge N} n^{-s}$:
+
+$$
+\zeta(s) = \sum_{n=1}^{N-1} n^{-s} + \frac{N^{-s}}{2} + \frac{N^{1-s}}{s-1}
+ + \sum_{k=1}^{K} \frac{B_{2k}}{(2k)!}\, s (s+1) \cdots (s+2k-2)\, N^{-s-2k+1} + R_K .
+$$
+
+The first sum is the terms below $N$, the half term and the integral $\int_N^\infty x^{-s}\,dx$
+are the trapezoidal rule's, and the Bernoulli terms are its corrections from the odd derivatives of
+$x^{-s}$ at $N$. Each side is analytic in $s$ away from $s = 1$, so the identity holds wherever
+the remainder converges, which is $\operatorname{Re} s > -2K - 1$: the formula continues $\zeta$ to
+the left as far as terms are taken.
+
+The Bernoulli numbers $B_2, B_4, \ldots, B_{30}$ are written as the rationals they are:
+
+| $k$ | $B_{2k}$ | $k$ | $B_{2k}$ | $k$ | $B_{2k}$ |
+|---|---|---|---|---|---|
+| 1 | $\frac{1}{6}$ | 6 | $-\frac{691}{2730}$ | 11 | $\frac{854513}{138}$ |
+| 2 | $-\frac{1}{30}$ | 7 | $\frac{7}{6}$ | 12 | $-\frac{236364091}{2730}$ |
+| 3 | $\frac{1}{42}$ | 8 | $-\frac{3617}{510}$ | 13 | $\frac{8553103}{6}$ |
+| 4 | $-\frac{1}{30}$ | 9 | $\frac{43867}{798}$ | 14 | $-\frac{23749461029}{870}$ |
+| 5 | $\frac{5}{66}$ | 10 | $-\frac{174611}{330}$ | 15 | $\frac{8615841276005}{14322}$ |
+
+    /** B_2, B_4, ... B_30, numerator and denominator. */
+    private val BERNOULLI = [(1.0, 6.0), (-1.0, 30.0), (1.0, 42.0), (-1.0, 30.0), (5.0, 66.0),
+        (-691.0, 2730.0), (7.0, 6.0), (-3617.0, 510.0), (43867.0, 798.0), (-174611.0, 330.0),
+        (854513.0, 138.0), (-236364091.0, 2730.0), (8553103.0, 6.0), (-23749461029.0, 870.0),
+        (8615841276005.0, 14322.0)]
+
+What the sum uses is $B_{2k} / (2k)!$, with the factorial built up two factors at a time. Every
+numerator and denominator above is below $2^{53}$ and so exact in a binary64.
+
+    /** `B_2k / (2k)!` at index `k - 1`. */
+    private bernoulli_terms() -> []real
+        var terms: []real = [0.0; BERNOULLI.len]
+        var factorial = 1.0
+
+        for i in 0..<BERNOULLI.len
+            val (n, d) = BERNOULLI[i]
+
+            factorial *= real(2 * i + 1) * real(2 * i + 2)
+            terms[i] = n / d / factorial
+
+        terms
+
+    private val EM_TERMS = bernoulli_terms()
+
+A power of a positive real is taken in polar form, $x^{-s} = e^{-\sigma \ln x}\, e^{-i t \ln x}$.
+
+    /** `x^-s` for a positive real `x`. */
+    private rpow(x: real, s: Complex[real]) -> Complex[real]
+        val l = x.ln()
+
+        Complex.from_polar((-s.re * l).exp(), -s.im * l)
+
+## Choosing $N$ and $K$
+
+Because $|B_{2k}| / (2k)! \approx 2 (2\pi)^{-2k}$, consecutive correction terms stand in the ratio
+
+$$
+\left| \frac{T_{k+1}}{T_k} \right| \approx \frac{|s + 2k - 1|\, |s + 2k|}{(2\pi N)^{2}} .
+$$
+
+With $N = \lfloor |s| / 2 \rfloor + 20$ and $k \le 15$ the numerator is at most $(|s| + 30)^{2}$ and
+the denominator at least $(\pi |s| + 119)^{2}$, so every ratio is below $\tfrac{1}{9}$ and usually
+near $\pi^{-2}$. The remainder is bounded by the first term omitted,
+
+$$
+|R_K| \le \left| \frac{s + 2K + 1}{\sigma + 2K + 1} \right| |T_{K+1}| ,
+$$
+
+and after $K = 15$ terms that is below $9^{-15} |T_1| \approx 5 \times 10^{-15}\, |T_1|$ with
+$|T_1| \le \tfrac{1}{6} N^{-\sigma}$: under the rounding error of the sum it is added to.
+
+What limits the accuracy is that rounding error. The partial sum has magnitude up to
+$N^{1 - \sigma} / |1 - s|$ before the integral term cancels most of it, so the result is good to
+about $10^{-16}$ times that. For $\sigma \ge 0$ and moderate $|s|$ this is fourteen or fifteen
+places. To the left of the imaginary axis it degrades by the factor $N^{-\sigma}$, which is why this
+evaluator is used for $\sigma \ge 0$ and only shown to work, loosely, a little to the left.
+
+On the critical line at height $t$ the phases $t \ln n$ are each rounded to a binary64, an error of
+$\varepsilon\, t \ln n$ in the angle; at $t = 10^{6}$ that is $10^{-9}$ a term, and the sum inherits
+it.
+
+    /** zeta(s), for any s but 1 with real part of zero and above; usable, to fewer places, down to
+     * a real part of about -8.
+     */
+    zeta(s: Complex[real]) -> Complex[real]
+        val n = (s.abs() / 2.0).floor() + 20.0
+        var sum: Complex[real] = Complex.zero()
+        var m = 1.0
+
+The terms below $N$:
+
+        while m < n
+            sum = sum + rpow(m, s)
+            m += 1.0
+
+The half term and the integral, $\tfrac12 N^{-s} + N \cdot N^{-s} / (s - 1)$:
+
+        val tail = rpow(n, s)
+
+        sum = sum + tail * 0.5 + tail * n / (s - 1.0)
+
+The corrections, by the recurrence $P_1 = s N^{-s} / N$ and
+$P_{k+1} = P_k (s + 2k - 1)(s + 2k) / N^{2}$, so that $T_k = P_k\, B_{2k} / (2k)!$:
+
+        var p = s * tail / n
+        var k = 1.0
+
+        for b in EM_TERMS
+            sum = sum + p * b
+            p = p * (s + (2.0 * k - 1.0)) * (s + 2.0 * k) / (n * n)
+            k += 1.0
+
+        sum
+    end zeta
+
+## $Z(t)$ from $\zeta$
+
+With $\theta$ from Stirling's series, $Z(t) = e^{i\theta(t)} \zeta(\tfrac12 + it)$ is real, and the
+real part of the computed product is the value; its imaginary part is rounding error and is dropped.
+
+    /** Z(t) from zeta itself. */
+    z_slow(t: real) -> real = (Complex.expi(theta(t)) * zeta(Complex(0.5, t))).re
+
+## References
+
+- H. M. Edwards, *Riemann's Zeta Function*, Academic Press, 1974: chapter 6, the Euler–Maclaurin
+  evaluation of $\zeta$ and the bound on its remainder.

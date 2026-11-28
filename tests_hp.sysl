@@ -1,0 +1,132 @@
+@tests
+
+// The fixed-point path, checked against digits it did not compute: the constants as published, the
+// Bernoulli numbers as the rationals they are, zeta at the even integers in closed form, and
+// Odlyzko's table of the first hundred zeros to over a thousand places.
+
+import sysl.text.from_utf8
+
+private val ZEROS_HP = from_utf8(embed("data/zeros2-100-80digits.txt")).unwrap()
+
+private val PI_60 = "3.141592653589793238462643383279502884197169399375105820974944"
+private val LN2_60 = "0.693147180559945309417232121458176568075500134360255254120680"
+private val E_60 = "2.718281828459045235360287471352662497757247093699959574966967"
+
+// How many leading bytes two numerals share.
+private agree(a: string, b: string) -> int
+    var n = 0
+
+    while n < a.bytes.len && n < b.bytes.len && a.bytes[n] == b.bytes[n] do n += 1
+
+    int(n)
+
+@test("a Fix reads a numeral and writes it back, and its operators are the rationals'")
+hp_arithmetic()
+    assert_eq(parse_fix("14.134725").digits(5), "14.13472")
+    assert_eq(parse_fix("14.125").digits(6), "14.125000")
+    assert_eq(parse_fix("0." + "3".repeat(80)).digits(66), "0." + "3".repeat(66))
+    assert_eq(fix(-3).digits(2), "-3.00")
+    assert_eq((fix(1) / fix(8)).digits(4), "0.1250")
+    assert_eq((ratio(1, 3) * 3).digits(60), "0." + "9".repeat(60))
+    assert_eq((fix(7) * ratio(1, 4) - fix(2)).digits(3), "-0.250")
+    assert_eq((-ratio(5, 2)).round_int(), -2)
+    assert_eq(ratio(5, 2).round_int(), 3)
+    assert(ratio(1, 3) < ratio(1, 2) && fix(2) == ratio(4, 2))
+    assert_eq(ratio(-7, 2).to_real(), -3.5)
+
+@test("pi, ln 2 and e come out to sixty places")
+hp_constants()
+    val h = hp(10.0)
+
+    assert_eq(h.pi.digits(60), PI_60)
+    assert_eq(h.ln2.digits(60), LN2_60)
+    assert(agree(h.exp(fix(1)).digits(60), E_60) >= 60, h.exp(fix(1)).digits(60))
+    assert(agree(h.exp(h.ln2 * 10).digits(50), "1024." + "0".repeat(50)) >= 50 ||
+        agree(h.exp(h.ln2 * 10).digits(50), "1023." + "9".repeat(50)) >= 50)
+
+    val (s, c) = h.sincos(h.pi / 6)
+
+    assert(agree(s.digits(60), "0.5" + "0".repeat(59)) >= 58 || agree(s.digits(60), "0.4" + "9".repeat(59)) >= 58)
+    assert((s * s + c * c - fix(1)).abs().raw >> 12 == 0)
+
+    // sin and cos far from zero: the reduction by 2 pi keeps every digit.
+    val (s2, c2) = h.sincos(fix(1000) + h.pi / 6)
+    val (s1, c1) = h.sincos(fix(1000))
+
+    assert(((s1 * c + c1 * s) - s2).abs().raw >> 16 == 0)
+    assert(((c1 * c - s1 * s) - c2).abs().raw >> 16 == 0)
+
+@test("the Bernoulli table is B_2k / (2k)! for the rationals everyone publishes")
+hp_bernoulli()
+    val h = hp(10.0)
+    // B_2, B_4, ... B_20 as numerator and denominator.
+    val known = [(1, 6), (-1, 30), (1, 42), (-1, 30), (5, 66), (-691, 2730), (7, 6), (-3617, 510),
+        (43867, 798), (-174611, 330)]
+
+    for i in 0..<known.len
+        val k = int(i) + 1
+        val (n, d) = known[i]
+        var want = ratio(n, d)
+
+        for j in 1..2 * k do want = want / j
+
+        // The table is good to a few units of 2^-224.
+        assert((h.bern[k] - want).abs().raw >> 5 == 0, s"B_${2 * k}")
+
+@test("zeta(2) is pi^2 / 6 and zeta(4) is pi^4 / 90, to sixty places")
+hp_zeta_even()
+    val h = hp(10.0)
+    val pi2 = h.pi * h.pi
+    val z2 = h.zeta(CFix(fix(2), fix(0)))
+    val z4 = h.zeta(CFix(fix(4), fix(0)))
+
+    assert((z2.re - pi2 / 6).abs().raw >> 20 == 0, z2.re.digits(60))
+    assert((z4.re - pi2 * pi2 / 90).abs().raw >> 20 == 0, z4.re.digits(60))
+    assert(z2.im.raw == 0)
+
+@test("the first zeros walked out from binary64 agree with Odlyzko's table to fifty places and lie on the line")
+hp_zeros()
+    val table = ZEROS_HP.lines()
+    val seeds = [14.134725141734693, 21.022039638771555, 25.010857580145688, 30.424876125859513,
+        32.935061587739189]
+    val h = hp(40.0)
+
+    for i in 0..<seeds.len
+        val rho = h.zero_near(seeds[i])
+
+        assert(agree(rho.im.digits(60), table[i]) >= 52, s"zero ${i + 1}: ${rho.im.digits(60)}")
+        // One half to within 2^-180: fifty-four places.
+        assert((rho.re - ratio(1, 2)).abs().raw >> 44 == 0, rho.re.digits(60))
+
+@test("the hundredth zero, at height 236, to fifty places")
+hp_zero_100()
+    val table = ZEROS_HP.lines()
+    val h = hp(240.0)
+    val rho = h.zero_near(236.52422966581620)
+
+    assert(agree(rho.im.digits(60), table[99]) >= 52, rho.im.digits(60))
+    assert((rho.re - ratio(1, 2)).abs().raw >> 44 == 0, rho.re.digits(60))
+
+@test("a seed off by a thousandth still walks to the same zero")
+hp_zero_from_far()
+    val h = hp(40.0)
+    val rho = h.zero_near(14.1357)
+
+    assert(agree(rho.im.digits(60), ZEROS_HP.lines()[0]) >= 52, rho.im.digits(60))
+
+@test("Psi's Taylor coefficients start at cos(3 pi / 8) and sum to Psi at the edge of the interval")
+hp_psi()
+    val h = hp(10.0)
+    val a = h.psi_taylor(36)
+
+    assert_eq(a[0].digits(15), "0.382683432365089")
+
+    // Psi(p) at p = 1, where u = 1/2: cos(2 pi (1 - 1 - 1/16)) / cos(2 pi) = cos(pi / 8).
+    var sum = fix(0)
+    var power = fix(1)
+
+    for m in 0..<a.len
+        sum = sum + a[m] * power
+        power = power.shr(2)
+
+    assert(agree(sum.digits(20), "0.92387953251128675612") >= 20, sum.digits(25))

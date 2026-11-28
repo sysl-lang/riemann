@@ -1,0 +1,156 @@
+# The Riemann–Siegel theta function and the Gram points
+
+The functional equation of $\zeta$ says that $\pi^{-s/2}\, \Gamma(s/2)\, \zeta(s)$ is unchanged
+under $s \mapsto 1 - s$. On the critical line $s = \tfrac12 + it$ that makes the function real, and
+dividing out its modulus leaves a phase:
+
+$$
+\theta(t) = \arg \Gamma\left( \tfrac14 + \tfrac{it}{2} \right) - \tfrac{t}{2} \ln \pi ,
+\qquad
+Z(t) = e^{i \theta(t)}\, \zeta\left( \tfrac12 + it \right) \in \mathbb{R} .
+$$
+
+$Z$ is real for real $t$, $|Z(t)| = |\zeta(\tfrac12 + it)|$, and the zeros of $\zeta$ on the
+critical line are exactly the sign changes of $Z$. Everything in this program that finds a zero
+finds it as one of those, so $\theta$ is computed first.
+
+    import sysl.math.Float
+    import sysl.math.pi
+
+## Stirling's series
+
+Stirling's expansion of $\ln \Gamma$ at $\tfrac14 + \tfrac{it}{2}$, with the imaginary part taken,
+gives an asymptotic series in odd powers of $1/t$ (Edwards, §6.5):
+
+$$
+\theta(t) \sim \frac{t}{2} \ln \frac{t}{2\pi} - \frac{t}{2} - \frac{\pi}{8}
+ + \sum_{k \ge 1} \frac{c_k}{t^{2k-1}},
+\qquad
+c_k = \frac{\left( 2^{2k-1} - 1 \right) |B_{2k}|}{2^{2k+1}\, k\, (2k-1)} .
+$$
+
+Eight terms are kept:
+
+| $k$ | $c_k$ |
+|---|---|
+| 1 | $\frac{1}{48}$ |
+| 2 | $\frac{7}{5760}$ |
+| 3 | $\frac{31}{80640}$ |
+| 4 | $\frac{127}{430080}$ |
+| 5 | $\frac{511}{1216512}$ |
+| 6 | $\frac{1414477}{1476034560}$ |
+| 7 | $\frac{8191}{2555904}$ |
+| 8 | $\frac{118518239}{8021606400}$ |
+
+    /** The coefficients of t^-1, t^-3, ... t^-15 in Stirling's series for theta. */
+    private val THETA_SERIES = [1.0 / 48.0, 7.0 / 5760.0, 31.0 / 80640.0, 127.0 / 430080.0,
+        511.0 / 1216512.0, 1414477.0 / 1476034560.0, 8191.0 / 2555904.0, 118518239.0 / 8021606400.0]
+
+The series diverges, as Stirling's does: the $c_k$ grow like $(2k)! / (2\pi)^{2k}$. For a given $t$
+the terms shrink until $k \approx \pi t$ and the error of stopping is about the first term left out,
+here $c_9 / t^{17}$ with $c_9 \approx 0.09$. At $t = 10$ that is $10^{-18}$, below the last bit of a
+binary64 beside a $\theta$ of order one, and it falls from there.
+
+A power series in $1/t$ cannot see a term that is exponentially small, and $\theta$ has one. The
+reflection formula for $\Gamma$ gives it in closed form,
+
+$$
+\theta(t) = \Big( \text{the series above} \Big) + \frac12 \arctan e^{-\pi t} ,
+$$
+
+which is $2.6 \times 10^{-13}$ at $t = 9$ and $1.1 \times 10^{-14}$ at $t = 10$: visible in
+binary64 at the bottom of the range, and gone by $t = 12$.
+
+The function is generic over the width. In a body that does not know its width a constant is written
+as a conversion, `F(2.0)`, which the compiler folds at each instantiation.
+
+    /** theta(t) at the width of `t`, for t of 9 and above. */
+    theta[F: Float](t: F) -> F
+        val half = t / F(2.0)
+        val inverse = F.one() / t
+        var power = inverse
+
+The leading terms, $\tfrac{t}{2} \ln \tfrac{t}{2\pi} - \tfrac{t}{2} - \tfrac{\pi}{8}$. This is where
+precision goes for large $t$: the two terms of order $t \ln t$ are each rounded to the width, so
+$\theta$ is known to about $\varepsilon\, t \ln t$ absolutely, which at $t = 10^{6}$ is $10^{-9}$ in
+binary64 and of the order of a radian in binary32.
+
+        var sum = half * (half / F.pi()).ln() - half - F.pi() / F(8.0)
+
+Then the series, $\sum_k c_k t^{-(2k-1)}$, each power from the last by $t^{-2}$.
+
+        for c in THETA_SERIES
+            sum = sum + F(c) * power
+            power = power * inverse * inverse
+
+And the exponentially small term, $\tfrac12 \arctan e^{-\pi t}$.
+
+        sum + (-F.pi() * t).exp().atan() / F(2.0)
+
+## Gram points
+
+The $n$-th Gram point $g_n$ is where the phase is a whole multiple of $\pi$:
+
+$$
+\theta(g_n) = n \pi, \qquad n \ge -1 .
+$$
+
+There $e^{i\theta} = (-1)^{n}$, so $Z(g_n) = (-1)^{n} \operatorname{Re} \zeta(\tfrac12 + i g_n)$, and
+since the real part of $\zeta$ on the line is positive more often than not, $Z$ tends to alternate in
+sign from one Gram point to the next. That observation of Gram's is what the zero finder is built on.
+
+Differentiating the leading terms,
+
+$$
+\theta'(t) = \frac12 \ln \frac{t}{2\pi} - \frac{1}{48 t^{2}} + O\left( t^{-4} \right) ,
+$$
+
+which is positive above the minimum of $\theta$ near $t = 6.29$, and increasing: $\theta$ is convex
+there.
+
+    /** theta'(t), to the two terms Newton's iteration needs. */
+    theta_prime(t: real) -> real = 0.5 * (t / (2.0 * pi)).ln() - 1.0 / (48.0 * t * t)
+
+Newton's iteration $t \leftarrow t - (\theta(t) - n\pi) / \theta'(t)$ on a convex increasing
+function, started to the right of the root, decreases onto it and cannot overshoot. The start
+$t_0 = 2\pi \max(n + 3, 4)$ is to the right for every $n \ge -1$: with $m = t_0 / 2\pi$ the leading
+terms are $\theta(t_0) \approx \pi m (\ln m - 1) - \tfrac{\pi}{8}$, which exceeds $n \pi$ for
+$m = \max(n + 3, 4)$. The loop ends when a step no longer moves the last bits.
+
+    /** The Gram point g_n, for n of -1 and above. */
+    gram(n: int) -> real
+        val target = real(n) * pi
+        var t = 2.0 * pi * (real(n) + 3.0).max_num(4.0)
+
+        for _ in 0..<100
+            val step = (theta(t) - target) / theta_prime(t)
+
+            t -= step
+
+            if step.abs() <= 4.0e-16 * t then break
+
+        t
+    end gram
+
+## Counting zeros
+
+Let $N(T)$ be the number of zeros $\beta + i\gamma$ of $\zeta$ with $0 < \gamma \le T$, anywhere in
+the critical strip. The argument principle around the strip gives the Riemann–von Mangoldt formula
+in its exact form,
+
+$$
+N(T) = \frac{\theta(T)}{\pi} + 1 + S(T), \qquad S(T) = \frac{1}{\pi} \arg \zeta\left( \tfrac12 + iT \right) ,
+$$
+
+where $S(T)$ is small: $O(\ln T)$ always, and below one in absolute value at almost every height a
+computation reaches. The smooth part is this function, and at a Gram point it is $n + 1$.
+
+    /** `theta(t) / pi + 1`: the count of zeros up to height t without its bounded term S(t). */
+    smooth_count(t: real) -> real = theta(t) / pi + 1.0
+
+## References
+
+- H. M. Edwards, *Riemann's Zeta Function*, Academic Press, 1974: §6.5 for $\theta$ and its series,
+  §6.6 and §6.7 for $N(T)$ and Gram points.
+- J.-P. Gram, "Note sur les zéros de la fonction $\zeta(s)$ de Riemann", *Acta Mathematica* 27
+  (1903), 289–304.

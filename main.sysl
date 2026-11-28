@@ -1,0 +1,110 @@
+// riemann: the non-trivial zeros of the Riemann zeta function.
+//
+//     riemann zeros <from-index> <count>    zeros from-index onward, counted from 1, Turing-certified
+//     riemann z <t>                         Z(t), and zeta(1/2 + it) by Euler–Maclaurin summation
+//     riemann psi <x> <nzeros>              Chebyshev's psi(x) from the explicit formula over nzeros zeros
+//     riemann pi <x> <nzeros>               pi(x) from Riemann's formula over nzeros zeros
+//     riemann verify <T>                    the certified count N(T) against Riemann–von Mangoldt
+//
+// The mathematics is in the literate sources beside this file; this one reads the command line.
+
+import sysl.math.complex.Complex
+import sysl.text.{parse_int, parse_real}
+
+private val USAGE = """
+    usage: riemann zeros <from-index> <count>
+           riemann z <t>
+           riemann psi <x> <nzeros>
+           riemann pi <x> <nzeros>
+           riemann verify <T>
+    """
+
+private real_arg(args: []string, at: usize, name: string) -> Result[real, string]
+    if at >= args.len then return Err(s"missing <$name>\n$USAGE")
+
+    parse_real(args[at]) match
+        Ok(x) -> Ok(x)
+        Err(_) -> Err(s"<$name> is a number, and '${args[at]}' is not one")
+
+private int_arg(args: []string, at: usize, name: string) -> Result[int, string]
+    if at >= args.len then return Err(s"missing <$name>\n$USAGE")
+
+    parse_int(args[at]) match
+        Ok(n) -> Ok(n)
+        Err(_) -> Err(s"<$name> is a whole number, and '${args[at]}' is not one")
+
+// The first `count` zeros, found and certified, or why not.
+private first_zeros(count: int) -> Result[[]const real, string]
+    if count < 1 then return Err("<nzeros> is at least 1")
+
+    val w = zeros(gram(count)).numbered(1, count)
+
+    if !w.certified then return Err(s"the first $count zeros could not be certified")
+
+    Ok(w.zeros)
+
+private show_zeros(first: int, count: int) -> Result[unit, string]
+    if first < 1 || count < 1 then return Err("<from-index> and <count> are at least 1")
+
+    val w = zeros(gram(first + count)).numbered(first, count)
+
+    for i in 0..<w.zeros.len do print(f"${first + int(i)}%9d  ${w.zeros[i]}%.12f")
+
+    if w.certified
+        print(s"certified: N(g_${w.to}) = ${w.to + 1} by Turing's method, every zero between simple and on the line")
+        Ok(())
+    else
+        Err(s"not certified: ${w.short_blocks} Gram blocks did not show their zeros")
+
+private show_z(t: real) -> Result[unit, string]
+    if t < 9.0 then return Err("<t> is at least 9, where the series for theta is good")
+
+    print(s"theta(t)        = ${theta(t)}")
+    print(s"Z(t)            = ${zeros(t).z(t)}")
+    print(s"Z(t) from zeta  = ${z_slow(t)}")
+    print(s"zeta(1/2 + it)  = ${zeta(Complex(0.5, t))}")
+    Ok(())
+
+private show_psi(x: real, count: int) -> Result[unit, string]
+    if x <= 1.0 then return Err("<x> is above 1")
+
+    val e = explicit(first_zeros(count)?)
+
+    print(f"psi($x) = ${e.psi(x, cpu_count())}%.6f  (over $count zeros, to height ${e.gamma[e.gamma.len - 1]}%.3f)")
+    Ok(())
+
+private show_pi(x: real, count: int) -> Result[unit, string]
+    if x < 2.0 then return Err("<x> is at least 2")
+
+    val e = explicit(first_zeros(count)?)
+    val value = e.prime_pi(x, cpu_count())
+
+    print(f"pi($x) = ${value}%.6f  (over $count zeros, to height ${e.gamma[e.gamma.len - 1]}%.3f)")
+    print(f"li($x) = ${li(x)}%.6f, J($x) = ${e.big_j(x, cpu_count())}%.6f")
+    Ok(())
+
+private verify(height: real) -> Result[unit, string]
+    if height < 10.0 then return Err("<T> is at least 10")
+
+    val (n, certified) = zeros(height).count(height)
+    val smooth = smooth_count(height)
+
+    print(s"N($height) = $n")
+    print(f"Riemann-von Mangoldt: theta(T)/pi + 1 = ${smooth}%.6f, so S(T) = ${real(n) - smooth}%.6f")
+
+    if certified
+        print("certified by Turing's method: every zero up to T is simple and on the critical line")
+        Ok(())
+    else
+        Err("not certified: a Gram block did not show its zeros")
+
+main(args: []string) -> Result[unit, string]
+    if args.len < 2 then return Err(USAGE)
+
+    args[1] match
+        "zeros" -> show_zeros(int_arg(args, 2, "from-index")?, int_arg(args, 3, "count")?)
+        "z" -> show_z(real_arg(args, 2, "t")?)
+        "psi" -> show_psi(real_arg(args, 2, "x")?, int_arg(args, 3, "nzeros")?)
+        "pi" -> show_pi(real_arg(args, 2, "x")?, int_arg(args, 3, "nzeros")?)
+        "verify" -> verify(real_arg(args, 2, "T")?)
+        else Err(s"'${args[1]}' is not a command\n$USAGE")

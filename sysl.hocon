@@ -1,0 +1,27 @@
+// The non-trivial zeros of the Riemann zeta function.
+//
+//     sysl run . -- zeros 1 10
+//     sysl run . -- z 1000
+//     sysl run . -- verify 10000
+//     sysl test .
+//
+// The Riemann–Siegel formula finds the zeros on the critical line, Turing's method certifies that
+// none was missed, an Euler–Maclaurin evaluator checks both off the formula, fixed point over
+// 256-bit integers confirms the first zeros to fifty digits, and the explicit formulas turn the
+// zeros back into the primes.
+
+package {
+  name    = "riemann"
+  version = "0.1.0"
+  sysl    = "0.14.0"
+}
+
+optimization = "2"
+
+// **`os` and `heap`** for the tables of zeros and the threads the explicit formula is summed on;
+// **`posix`** for those threads and the clock.
+requires {
+  os    = true
+  posix = true
+  heap  = true
+}

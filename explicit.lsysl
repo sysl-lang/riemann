@@ -1,0 +1,313 @@
+# The explicit formulas: from the zeros back to the primes
+
+The zeros of $\zeta$ are the frequencies of the primes. Riemann's explicit formula and von
+Mangoldt's form of it write a function that counts primes as a smooth main term minus one
+oscillation for every zero, and summing those oscillations over the zeros found by the rest of this
+program gives the primes back. The sum is long and its terms are independent, so it is spread
+across threads here, and its inner loop runs in vector registers.
+
+    import sysl.math.complex.Complex
+    import sysl.math.pi
+    import sysl.threads.scope
+
+## Chebyshev's $\psi$
+
+Let $\Lambda(n)$ be $\ln p$ when $n$ is a power of the prime $p$ and zero otherwise, and
+
+$$
+\psi(x) = \sum_{n \le x} \Lambda(n) = \sum_{p^{k} \le x} \ln p ,
+$$
+
+with $\psi_0(x)$ the same function given the mean of its two sides at each jump. Integrating
+$-\zeta'/\zeta \cdot x^{s}/s$ around the critical strip and collecting residues at the pole, at the
+non-trivial zeros, at $s = 0$ and at the trivial zeros gives von Mangoldt's formula, for $x > 1$:
+
+$$
+\psi_0(x) = x - \sum_{\rho} \frac{x^{\rho}}{\rho} - \ln 2\pi - \frac12 \ln \left( 1 - x^{-2} \right) .
+$$
+
+The sum over zeros converges only conditionally and is taken in order of increasing
+$|\operatorname{Im} \rho|$. Each zero $\rho = \tfrac12 + i\gamma$ is taken with its conjugate, and
+with $L = \ln x$ the pair is real:
+
+$$
+\frac{x^{\rho}}{\rho} + \frac{x^{\bar\rho}}{\bar\rho}
+ = 2 \sqrt{x}\, \operatorname{Re} \frac{e^{i \gamma L}}{\tfrac12 + i \gamma}
+ = \sqrt{x} \left( w_c \cos \gamma L + w_s \sin \gamma L \right),
+\qquad
+w_c = \frac{1}{\tfrac14 + \gamma^{2}}, \quad w_s = \frac{2 \gamma}{\tfrac14 + \gamma^{2}} .
+$$
+
+The weights depend only on the zero, and are computed once.
+
+    /** The zeros a sum runs over, by their heights, and the two weights of each. */
+    struct Explicit
+        gamma: []const real
+        wc: []const real
+        ws: []const real
+
+    /** The sums over these zeros, taken in the order given. */
+    explicit(zeros: []const real) -> Explicit
+        var wc: []real = [0.0; zeros.len]
+        var ws: []real = [0.0; zeros.len]
+
+        for i in 0..<zeros.len
+            val g = zeros[i]
+
+            wc[i] = 1.0 / (0.25 + g * g)
+            ws[i] = 2.0 * g / (0.25 + g * g)
+
+        Explicit(zeros, wc, ws)
+
+## Blocks, threads, and a sum that does not depend on either
+
+A floating-point sum depends on the order of its additions, and a sum whose order depends on how
+many threads happened to run is a different number on every machine. The order here is fixed in
+advance instead. The zeros are cut into blocks of 1024; each block is summed by one fixed procedure;
+and the block sums are added in block order by one thread. A thread only decides *who* computes a
+block, never what the block's sum is or where it enters the total, so the threaded sum is the serial
+sum bit for bit, for any number of threads.
+
+    /** How many zeros a block holds. */
+    const BLOCK: usize = 1024
+
+    /** Which sum over the zeros is wanted. */
+    enum Term
+        Psi
+        Li
+
+### One block of $\psi$, four zeros to a register
+
+Within a block the cosines and sines are libm's, one zero at a time: the vector types have an
+exponential and a hyperbolic tangent across a register and no sine or cosine. What the registers do
+is the weighting. Four cosines and four sines are loaded as vectors and folded into four running
+sums by two fused multiply-adds,
+
+$$
+\mathbf{a} \leftarrow \mathbf{c} \cdot \mathbf{w}_c + \mathbf{a}, \qquad
+\mathbf{a} \leftarrow \mathbf{s} \cdot \mathbf{w}_s + \mathbf{a} ,
+$$
+
+each rounded once. The four lanes are added at the end of the block, as a tree, and a block whose
+length is not a multiple of four finishes with scalar fused multiply-adds in index order.
+
+    impl Explicit
+        /** The sum of `wc cos(gamma l) + ws sin(gamma l)` over block `b`. */
+        psi_block(self, b: usize, l: real) -> real
+            val to = ((b + 1) * BLOCK).min(self.gamma.len)
+            var i = b * BLOCK
+            var acc: <4>real = 0
+            var c: [4]real
+            var s: [4]real
+
+            while i + 4 <= to
+                for j in 0..<4
+                    val angle = self.gamma[i + j] * l
+
+                    c[j] = angle.cos()
+                    s[j] = angle.sin()
+
+                val cv: <4>real = c.load(0)
+                val sv: <4>real = s.load(0)
+
+                acc = cv.mul_add(self.wc.load(i), acc)
+                acc = sv.mul_add(self.ws.load(i), acc)
+                i += 4
+
+            var total = acc.sum()
+
+            while i < to
+                val angle = self.gamma[i] * l
+
+                total = angle.cos().mul_add(self.wc[i], total)
+                total = angle.sin().mul_add(self.ws[i], total)
+                i += 1
+
+            total
+        end psi_block
+
+### One block of $\operatorname{li}(x^{\rho})$
+
+The corresponding sum for Riemann's formula, below, has an exponential integral for every zero and
+nothing for a register to do.
+
+        /** The sum of `li(x^rho) + li(x^conj(rho))` over block `b`. */
+        li_block(self, b: usize, l: real) -> real
+            val to = ((b + 1) * BLOCK).min(self.gamma.len)
+            var total = 0.0
+
+            for i in b * BLOCK..<to do total += li_zero_pair(l, self.gamma[i])
+
+            total
+
+        block(self, b: usize, l: real, term: Term) -> real = term match
+            Psi -> self.psi_block(b, l)
+            Li -> self.li_block(b, l)
+
+### Dealing the blocks out
+
+With $T$ threads, thread $k$ takes blocks $k, k + T, k + 2T, \ldots$ and writes each sum into its
+own slot of an array the threads share. No two threads write the same slot, and the scope joins
+them all before the array is read.
+
+        /** Every block's sum, computed on `threads` threads. */
+        block_sums(self, l: real, term: Term, threads: usize) -> []real
+            val count = (self.gamma.len + BLOCK - 1) / BLOCK
+            var sums: []real = [0.0; count]
+
+            if threads <= 1
+                for b in 0..<count do sums[b] = self.block(b, l, term)
+            else
+                scope((s) ->
+                    for k in 0..<threads
+                        s.spawn(() ->
+                            for var b = k; b < count; b += threads
+                                sums[b] = self.block(b, l, term)))
+
+            sums
+        end block_sums
+
+The total is the block sums in block order, on the calling thread.
+
+        /** The sum over all the zeros of the term asked for, at `l = ln x`. */
+        zero_sum(self, l: real, term: Term, threads: usize) -> real
+            var total = 0.0
+
+            for s in self.block_sums(l, term, threads) do total += s
+
+            total
+
+## $\psi_0(x)$
+
+The four terms of von Mangoldt's formula, with the sum over zeros scaled by $\sqrt{x}$.
+
+Cut off at the zeros below height $T$, the formula is off by a remainder that classical estimates
+(Davenport, chapter 17) bound by a multiple of
+
+$$
+\frac{x \ln^{2}(xT)}{T} + \ln x \cdot \min\left( 1, \frac{x}{T \langle x \rangle} \right) ,
+$$
+
+where $\langle x \rangle$ is the distance from $x$ to the nearest prime power other than itself. The
+first part falls like $1/T$; the second says that convergence is slowest right beside a jump.
+
+The constant is small in practice. Over the first 5000 zeros, which reach $T = 5447.86$, the
+formula is within $0.03\, x \ln^{2}(xT) / T$ of the exact $\psi$ at every half-integer up to
+$10^{4}$.
+
+        /** Chebyshev's psi_0(x) from the explicit formula over these zeros, for x above 1. */
+        psi(self, x: real, threads: usize) -> real
+            val l = x.ln()
+
+            x - x.sqrt() * self.zero_sum(l, Psi, threads) - (2.0 * pi).ln() - 0.5 * (1.0 - 1.0 / (x * x)).ln()
+
+## Riemann's $J$ and $\pi(x)$
+
+Riemann's own function counts prime powers with weight $1/k$,
+
+$$
+J(x) = \sum_{p^{k} \le x} \frac{1}{k} = \sum_{k \ge 1} \frac{\pi\left( x^{1/k} \right)}{k} ,
+$$
+
+and his formula for it, again with the mean value at jumps, is
+
+$$
+J_0(x) = \operatorname{li}(x) - \sum_{\rho} \operatorname{li}\left( x^{\rho} \right) - \ln 2
+ + \int_x^{\infty} \frac{dt}{t \left( t^{2} - 1 \right) \ln t} .
+$$
+
+The integral is the contribution of the trivial zeros. Substituting $t = e^{u}$ and expanding
+$1 / (e^{2u} - 1) = \sum_{k \ge 1} e^{-2ku}$ turns it into exponential integrals of real argument,
+
+$$
+\int_x^{\infty} \frac{dt}{t \left( t^{2} - 1 \right) \ln t}
+ = \int_{\ln x}^{\infty} \frac{du}{u \left( e^{2u} - 1 \right)}
+ = \sum_{k \ge 1} E_1(2 k \ln x) ,
+$$
+
+a series whose terms fall like $x^{-2k}$.
+
+        /** Riemann's J_0(x) from his formula over these zeros, for x above 1. */
+        big_j(self, x: real, threads: usize) -> real
+            val l = x.ln()
+            var integral = 0.0
+            var k = 1.0
+
+            loop
+                val piece = e1(Complex(2.0 * k * l, 0.0)).re
+
+                integral += piece
+
+                if piece < 1.0e-17 then break
+
+                k += 1.0
+
+            li(x) - self.zero_sum(l, Li, threads) - (2.0).ln() + integral
+        end big_j
+
+Möbius inversion of $J(x) = \sum_k \pi(x^{1/k}) / k$ recovers the prime-counting function,
+
+$$
+\pi_0(x) = \sum_{n \ge 1} \frac{\mu(n)}{n}\, J_0\left( x^{1/n} \right) ,
+$$
+
+a finite sum, because $J(y) = 0$ for $y < 2$: the terms stop at $n = \lfloor \log_2 x \rfloor$.
+
+A sum cut off at height $T$ cannot resolve features of $\pi$ narrower than about $x / T$, and
+$\pi$ has a jump at every prime. Over the first 5000 zeros the formula is within one half of
+$\pi(x)$, and so rounds to it exactly, at every half-integer up to $3000$; beyond that it stays
+within $0.03\, x \ln^{2}(xT) / (T \ln x)$ but begins to round wrongly beside close primes. Over the
+first 40,000 zeros it is exact at the half-integers up to $10^{4}$ again.
+
+        /** pi_0(x), the number of primes up to x, from Riemann's formula over these zeros. */
+        prime_pi(self, x: real, threads: usize) -> real
+            var total = 0.0
+            var n = 1
+
+            loop
+                val root = x.pow(1.0 / real(n))
+
+                if root < 2.0 then break
+
+                val mu = mobius(n)
+
+                if mu != 0 then total += real(mu) / real(n) * self.big_j(root, threads)
+
+                n += 1
+
+            total
+        end prime_pi
+    end Explicit
+
+The Möbius function $\mu(n)$ is $(-1)^{r}$ when $n$ is a product of $r$ distinct primes and zero
+when a square divides it. The $n$ here are below sixty, and trial division is the whole algorithm.
+
+    /** The Möbius function. */
+    mobius(n: int) -> int
+        var rest = n
+        var sign = 1
+        var p = 2
+
+        while p * p <= rest
+            if rest % p == 0
+                rest /= p
+
+                if rest % p == 0 then return 0
+
+                sign = -sign
+
+            p += 1
+
+        if rest > 1 then -sign else sign
+    end mobius
+
+## References
+
+- B. Riemann, "Ueber die Anzahl der Primzahlen unter einer gegebenen Grösse", *Monatsberichte der
+  Berliner Akademie*, November 1859.
+- H. von Mangoldt, "Zu Riemanns Abhandlung 'Ueber die Anzahl der Primzahlen unter einer gegebenen
+  Grösse'", *Journal für die reine und angewandte Mathematik* 114 (1895), 255–305.
+- H. Davenport, *Multiplicative Number Theory*, 3rd edition, Springer, 2000: chapter 17, the
+  explicit formula for $\psi$ with its remainder.
+- H. M. Edwards, *Riemann's Zeta Function*, Academic Press, 1974: chapter 1, Riemann's formula for
+  $J$ and the term from the trivial zeros.

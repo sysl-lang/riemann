@@ -1,0 +1,157 @@
+@tests
+
+// theta, the Gram points, zeta by Euler–Maclaurin summation and Z by the Riemann–Siegel formula, each
+// against something it was not computed from.
+
+import sysl.math.complex.Complex
+import sysl.math.Float
+import sysl.math.{pi, tgamma}
+
+private near(got: real, want: real, tolerance: real) -> bool = (got - want).abs() <= tolerance
+
+private cnear(got: Complex[real], re: real, im: real, tolerance: real) -> bool =
+    (got - Complex(re, im)).abs() <= tolerance
+
+// -- theta and the Gram points ------------------------------------------------------------------------
+
+@test("the first Gram points are the published ones")
+gram_points()
+    assert(near(gram(-1), 9.6669080561, 1.0e-9), gram(-1).to_string())
+    assert(near(gram(0), 17.8455995405, 1.0e-9), gram(0).to_string())
+    assert(near(gram(1), 23.1702827012, 1.0e-9), gram(1).to_string())
+    assert(near(gram(2), 27.6701822178, 1.0e-9), gram(2).to_string())
+
+    for n in [-1, 0, 5, 100, 10000, 1000000]
+        assert(near(theta(gram(n)), real(n) * pi, 1.0e-9 + 2.0e-15 * real(n).abs() * pi), s"theta(g_$n)")
+
+@test("theta agrees with the argument of zeta computed in fixed point, modulo pi")
+theta_against_fixed_point()
+    val h = hp(240.0)
+
+    // e^(i theta) zeta(1/2 + it) is real, so theta is minus zeta's argument up to a multiple of pi.
+    for t in [9.0, 10.0, 15.0, 25.5, 100.3, 237.0]
+        val z = h.zeta(CFix(ratio(1, 2), parse_fix(f"${t}%.3f"))).to_complex()
+        val sum = (theta(t) + z.arg()) / pi
+
+        assert(near(sum, sum.round(), 2.0e-15 * (1.0 + theta(t).abs())), s"t = $t: ${sum - sum.round()}")
+
+@test("the exponentially small term of theta is 2.6e-13 at t = 9 and 1.1e-14 at t = 10")
+theta_small_term()
+    assert(near(0.5 * (-pi * 9.0).exp().atan(), 2.6e-13, 0.05e-13))
+    assert(near(0.5 * (-pi * 10.0).exp().atan(), 1.1e-14, 0.05e-14))
+    assert(0.5 * (-pi * 12.0).exp().atan() < 4.0 * real.epsilon() * theta(12.0).abs())
+
+@test("theta at f32 is theta at f64 rounded, to a few units in the last place")
+theta_widths()
+    for t in [10.0, 100.0, 1000.0, 1.0e6]
+        val wide = theta(t)
+        val narrow = theta(f32(t))
+
+        assert(near(real(narrow), wide, 4.0 * real(f32.epsilon()) * wide.abs()), s"t = $t: $narrow, $wide")
+
+// -- zeta ---------------------------------------------------------------------------------------------
+
+@test("zeta at the arguments with closed forms")
+zeta_closed_forms()
+    assert(cnear(zeta(Complex(2.0, 0.0)), pi * pi / 6.0, 0.0, 2.0e-15))
+    assert(cnear(zeta(Complex(4.0, 0.0)), pi.pow(4.0) / 90.0, 0.0, 2.0e-15))
+    assert(cnear(zeta(Complex(0.0, 0.0)), -0.5, 0.0, 1.0e-14))
+
+    // Left of the imaginary axis the sum is of size N^-sigma with N = 20, and so is its rounding.
+    assert(cnear(zeta(Complex(-1.0, 0.0)), -1.0 / 12.0, 0.0, 1.0e-12))
+    assert(cnear(zeta(Complex(-2.0, 0.0)), 0.0, 0.0, 1.0e-11))
+    assert(cnear(zeta(Complex(-3.0, 0.0)), 1.0 / 120.0, 0.0, 1.0e-10))
+    assert(cnear(zeta(Complex(-7.0, 0.0)), 1.0 / 240.0, 0.0, 1.0e-5))
+
+@test("zeta at the arguments with published values")
+zeta_published()
+    assert(cnear(zeta(Complex(3.0, 0.0)), 1.2020569031595942, 0.0, 2.0e-15))
+    assert(cnear(zeta(Complex(0.5, 0.0)), -1.4603545088095868, 0.0, 4.0e-15))
+    assert(cnear(zeta(Complex(0.0, 1.0)), 0.0033002236853241029, -0.41815544914132168, 1.0e-14))
+    // Near the pole zeta(s) is 1 / (s - 1) + Euler's constant.
+    // The argument is 1 + 2^-20, which a binary64 holds exactly.
+    assert(cnear(zeta(Complex(1.0 + 1.0 / 1048576.0, 0.0)), 1048576.5772157, 0.0, 1.0e-6))
+
+@test("zeta is its own reflection: the functional equation on the real axis, and conjugation off it")
+zeta_symmetry()
+    for s in [-2.5, -0.5, 0.3, 0.7, 2.5]
+        val reflected = (2.0).pow(s) * pi.pow(s - 1.0) * (pi * s / 2.0).sin() * tgamma(1.0 - s) *
+            zeta(Complex(1.0 - s, 0.0)).re
+        val direct = zeta(Complex(s, 0.0)).re
+        // One side or the other is left of the axis, where the sum is of size 20^|sigma|.
+        val tolerance = 1.0e-13 * (1.0 + (20.0).pow(s.abs() + 1.0))
+
+        assert(near(direct, reflected, tolerance), s"s = $s: $direct, $reflected")
+
+    val above = zeta(Complex(0.3, 17.5))
+    val below = zeta(Complex(0.3, -17.5))
+
+    assert(above.conj() == below, s"$above, $below")
+
+@test("zeta in binary64 agrees with zeta in fixed point, on the line and off it")
+zeta_against_fixed_point()
+    val h = hp(240.0)
+    val points = [(0.5, 14.0), (0.5, 100.25), (0.5, 236.5), (0.25, 30.0), (0.75, 30.0), (1.5, 200.0),
+        (0.0, 12.0), (3.0, 4.0), (0.5, -50.0)]
+
+    for (re, im) in points
+        val want = h.zeta(CFix(parse_fix(f"${re}%.2f"), parse_fix(f"${im}%.2f"))).to_complex()
+        val got = zeta(Complex(re, im))
+
+        assert((got - want).abs() <= 2.0e-13 * (1.0 + want.abs()), s"zeta($re + ${im}i) = $got, want $want")
+
+    // To the left of the axis, to fewer places.
+    val want = h.zeta(CFix(parse_fix("-1.5"), parse_fix("12"))).to_complex()
+
+    assert((zeta(Complex(-1.5, 12.0)) - want).abs() <= 1.0e-10, s"$want")
+
+// -- Z ------------------------------------------------------------------------------------------------
+
+@test("Z by the Riemann–Siegel formula agrees with Z from zeta, within Gabcke's bound and better")
+siegel_against_zeta()
+    val f = zeros(1.0e6)
+
+    // The bound 0.017 t^(-11/4) is proved for t above 200.
+    for t in [200.0, 250.5, 333.3, 500.0, 777.7, 1000.0, 2500.0, 5000.5, 10000.0, 54321.0]
+        val fast = f.rs.z(t)
+        val slow = z_slow(t)
+
+        // Beside the bound, what rounding the phases t ln n costs either evaluator.
+        assert(near(fast, slow, 0.017 * t.pow(-2.75) + 4.0e-15 * t), s"t = $t: $fast, $slow, ${fast - slow}")
+
+    // Lower down the formula still runs, to fewer places.
+    for t in [10.0, 14.134725, 20.0, 50.0, 100.0]
+        val fast = f.rs.z(t)
+        val slow = z_slow(t)
+
+        assert(near(fast, slow, 0.05 * t.pow(-2.75)), s"t = $t: $fast, $slow, ${fast - slow}")
+
+@test("Z at a million: the two evaluators agree to what binary64 leaves of the phase")
+siegel_at_a_million()
+    val f = zeros(1.0e6)
+
+    for t in [1.0e6, 1000000.7]
+        val fast = f.rs.z(t)
+        val slow = z_slow(t)
+
+        assert(near(fast, slow, 1.0e-7), s"t = $t: $fast, $slow, ${fast - slow}")
+
+@test("binary32 keeps four places of Z at t = 30 and t = 1000, and none at a million")
+siegel_widths()
+    val f = zeros(1.0e6)
+
+    assert(near(real(f.rs.z(30.0f32)), f.rs.z(30.0), 1.0e-4))
+    assert(near(real(f.rs.z(1000.0f32)), f.rs.z(1000.0), 1.0e-4))
+    assert(real(f.rs.z(30.0f32)) != f.rs.z(30.0))
+
+    // theta(10^6) is 5.5 million radians, and a binary32 holds it to half a radian.
+    assert((real(f.rs.z(1.0e6f32)) - f.rs.z(1.0e6)).abs() > 0.1)
+    assert((real(theta(1.0e6f32)) - theta(1.0e6)).abs() > 0.01)
+
+@test("the Riemann–Siegel sum without its tables is the sum with them")
+siegel_tables()
+    val small = zeros(10.0)
+    val large = zeros(1.0e6)
+
+    for t in [2000.0, 123456.789]
+        assert(near(small.rs.z(t), large.rs.z(t), 1.0e-11), s"t = $t")

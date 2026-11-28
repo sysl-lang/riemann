@@ -1,0 +1,218 @@
+# The Riemann–Siegel formula
+
+Euler–Maclaurin summation needs about $t$ terms to evaluate $\zeta(\tfrac12 + it)$. The formula
+Siegel recovered from Riemann's unpublished notes needs $\sqrt{t / 2\pi}$: about four hundred at
+$t = 10^{6}$, where the other needs half a million.
+
+    import sysl.math.Float
+    import sysl.math.pi
+
+## The formula
+
+Let
+
+$$
+\tau = \sqrt{\frac{t}{2\pi}}, \qquad N = \lfloor \tau \rfloor, \qquad p = \tau - N .
+$$
+
+The approximate functional equation, which trades the tail of the Dirichlet series beyond $N$ for
+its reflection, becomes on the critical line (Edwards, chapter 7)
+
+$$
+Z(t) = 2 \sum_{n=1}^{N} \frac{\cos \left( \theta(t) - t \ln n \right)}{\sqrt{n}} + R(t),
+\qquad
+R(t) = \frac{(-1)^{N-1}}{\sqrt{\tau}} \sum_{k=0}^{K} \frac{C_k(p)}{\tau^{k}} + R_K(t) .
+$$
+
+The main sum is the Dirichlet series cut at $\sqrt{t / 2\pi}$ with its mirror image folded in, and
+$R$ is the saddle-point expansion of the integral that the cut leaves behind. Its coefficients are
+all built from one function,
+
+$$
+\Psi(p) = \frac{\cos 2\pi \left( p^{2} - p - \tfrac{1}{16} \right)}{\cos 2\pi p} ,
+$$
+
+and the first five are
+
+$$
+\begin{aligned}
+C_0 &= \Psi \\
+C_1 &= -\frac{\Psi^{(3)}}{96 \pi^{2}} \\
+C_2 &= \frac{\Psi^{(2)}}{64 \pi^{2}} + \frac{\Psi^{(6)}}{18432 \pi^{4}} \\
+C_3 &= -\frac{\Psi^{(1)}}{64 \pi^{2}} - \frac{\Psi^{(5)}}{3840 \pi^{4}} - \frac{\Psi^{(9)}}{5308416 \pi^{6}} \\
+C_4 &= \frac{\Psi}{128 \pi^{2}} + \frac{19\, \Psi^{(4)}}{24576 \pi^{4}}
+  + \frac{11\, \Psi^{(8)}}{5898240 \pi^{6}} + \frac{\Psi^{(12)}}{2038431744 \pi^{8}}
+\end{aligned}
+$$
+
+With these five, Gabcke proved for $t \ge 200$
+
+$$
+|R_4(t)| < 0.017\, t^{-11/4} ,
+$$
+
+which is $8 \times 10^{-9}$ at $t = 200$ and $10^{-10}$ at $t = 1000$. The formula still runs below
+$200$, to fewer places; the zero finder takes $Z$ from $\zeta$ itself there.
+
+## The coefficients as polynomials
+
+The $C_k$ are usually tabulated as power series with printed coefficients. Here nothing is
+tabulated: $\Psi$ is entire and even about $p = \tfrac12$, so with $u = p - \tfrac12 \in
+[-\tfrac12, \tfrac12)$
+
+$$
+\Psi\left( \tfrac12 + u \right) = \sum_{m \ge 0} a_m u^{2m},
+\qquad
+\Psi^{(d)}\left( \tfrac12 + u \right) = \sum_{2m \ge d} a_m \frac{(2m)!}{(2m - d)!}\, u^{2m - d} ,
+$$
+
+and each $C_k$ is a polynomial in $u$ assembled from the $a_m$. The $a_m$ themselves come from the
+fixed-point module (`hp.lsysl`, "The Taylor coefficients of $\Psi$"), because the division that
+produces them loses four bits a coefficient.
+
+Thirty-six coefficients are kept, up to $u^{70}$. With $|u| \le \tfrac12$ the tail of $\Psi$'s own
+series beyond that is far below $10^{-30}$; the twelfth derivative multiplies a coefficient by at
+most $70^{12} \approx 10^{22}$ and divides it by $2038431744\, \pi^{8} \approx 2 \times 10^{13}$, and
+is still below the last bit.
+
+    /** How many terms of Psi's series in u^2 are kept. */
+    private const PSI_TERMS: int = 36
+
+    /** The polynomials C_0 to C_4 in u = p - 1/2, lowest power first, and ln n and n^(-1/2) for
+     * the n the main sum reads.
+     */
+    struct Siegel
+        c: [][]real
+        ln_n: []real
+        inv_sqrt: []real
+
+## Evaluating $Z(t)$
+
+The evaluation is generic over the float width, so that the same code shows what binary32 makes of
+it.
+
+        /** Z(t) by the Riemann–Siegel formula, at the width of `t`. */
+        z[F: Float](self, t: F) -> F
+            val tau = (t / (F(2.0) * F.pi())).sqrt()
+            val n = int(tau.floor())
+            val u = tau - tau.floor() - F(0.5)
+            val phase = theta(t)
+            var sum = F.zero()
+
+The main sum, $\sum_{n \le N} n^{-1/2} \cos(\theta - t \ln n)$. The logarithms and inverse square
+roots of the small integers are read from a table where it reaches and computed where it does not.
+
+The accuracy of the whole formula at large $t$ is decided on this line. $\theta(t)$ and $t \ln n$ are
+both of order $t \ln t$ and their difference is wanted modulo $2\pi$, so the angle carries an
+absolute error of about $\varepsilon\, t \ln t$: $10^{-9}$ at $t = 10^{6}$ in binary64, and of the
+order of a radian in binary32, where no digit of $Z(10^{6})$ survives.
+
+            for k in 1..n
+                if usize(k) < self.ln_n.len
+                    sum = sum + (phase - t * F(self.ln_n[k])).cos() * F(self.inv_sqrt[k])
+                else
+                    sum = sum + (phase - t * F(k).ln()).cos() / F(k).sqrt()
+
+The remainder, $\sum_k C_k(u)\, \tau^{-k}$: each polynomial by Horner's rule from its highest
+coefficient down, each scaled by one more power of $1/\tau$.
+
+            var remainder = F.zero()
+            var scale = F.one()
+
+            for poly in self.c
+                var value = F.zero()
+
+                for i in 0..<poly.len do value = value * u + F(poly[poly.len - 1 - i])
+
+                remainder = remainder + value * scale
+                scale = scale / tau
+
+Last the factor $(-1)^{N-1} \tau^{-1/2}$, and the two halves together.
+
+            remainder = remainder / tau.sqrt()
+
+            F(2.0) * sum + (if n % 2 == 1 then remainder else -remainder)
+        end z
+    end Siegel
+
+## Building the polynomials
+
+The $d$-th derivative of $\sum_m a_m u^{2m}$, times a constant, is added into a polynomial term by
+term: $a_m u^{2m}$ contributes $a_m \cdot 2m (2m - 1) \cdots (2m - d + 1)$ at the power $2m - d$.
+
+    /** Adds `scale` times the `order`-th derivative of `sum a[m] u^(2m)` to the polynomial `into`. */
+    private add_derivative(into: []real, a: []const real, order: int, scale: real)
+        for m in 0..<int(a.len)
+            val power = 2 * m - order
+
+            if power >= 0
+                var factor = scale * a[m]
+
+                for j in 0..<order do factor *= real(2 * m - j)
+
+                into[power] += factor
+
+    /** The formula's tables, with the main sum's logarithms and roots ready for t up to `height`. */
+    siegel(height: real) -> Siegel
+        val fixed = hp(1.0).psi_taylor(PSI_TERMS)
+        var a: []real = [0.0; PSI_TERMS]
+
+        for m in 0..<PSI_TERMS do a[m] = fixed[m].to_real()
+
+        val pi2 = pi * pi
+        val pi4 = pi2 * pi2
+        var c: [][]real = [[]; 5]
+
+        for k in 0..<5
+            val poly: []real = [0.0; 2 * PSI_TERMS]
+
+            c[k] = poly
+
+The five definitions above, one line for each derivative that appears in them.
+
+        add_derivative(c[0], a, 0, 1.0)
+        add_derivative(c[1], a, 3, -1.0 / (96.0 * pi2))
+        add_derivative(c[2], a, 2, 1.0 / (64.0 * pi2))
+        add_derivative(c[2], a, 6, 1.0 / (18432.0 * pi4))
+        add_derivative(c[3], a, 1, -1.0 / (64.0 * pi2))
+        add_derivative(c[3], a, 5, -1.0 / (3840.0 * pi4))
+        add_derivative(c[3], a, 9, -1.0 / (5308416.0 * pi4 * pi2))
+        add_derivative(c[4], a, 0, 1.0 / (128.0 * pi2))
+        add_derivative(c[4], a, 4, 19.0 / (24576.0 * pi4))
+        add_derivative(c[4], a, 8, 11.0 / (5898240.0 * pi4 * pi2))
+        add_derivative(c[4], a, 12, 1.0 / (2038431744.0 * pi4 * pi4))
+
+A coefficient $c_i$ contributes at most $|c_i|\, 2^{-i}$ on $|u| \le \tfrac12$. Those at the top
+that cannot reach $10^{-19}$ are dropped, which leaves each polynomial at about forty-five terms.
+
+        for k in 0..<5
+            var keep = c[k].len
+            var weight = (0.5).pow(real(keep - 1))
+
+            while keep > 1 && (c[k][keep - 1] * weight).abs() < 1.0e-19
+                keep -= 1
+                weight *= 2.0
+
+            c[k] = c[k][..<keep]
+
+The main sum reads $\ln n$ and $n^{-1/2}$ for $n \le \sqrt{t / 2\pi}$, a few hundred numbers.
+
+        val count = int((height / (2.0 * pi)).sqrt()) + 2
+        var ln_n: []real = [0.0; count]
+        var inv_sqrt: []real = [0.0; count]
+
+        for n in 1..<count
+            ln_n[n] = real(n).ln()
+            inv_sqrt[n] = 1.0 / real(n).sqrt()
+
+        Siegel(c, ln_n, inv_sqrt)
+    end siegel
+
+## References
+
+- C. L. Siegel, "Über Riemanns Nachlaß zur analytischen Zahlentheorie", *Quellen und Studien zur
+  Geschichte der Mathematik, Astronomie und Physik* B2 (1932), 45–80.
+- H. M. Edwards, *Riemann's Zeta Function*, Academic Press, 1974: chapter 7, the formula and the
+  coefficients $C_0$ to $C_4$ in terms of $\Psi$.
+- W. Gabcke, *Neue Herleitung und explizite Restabschätzung der Riemann-Siegel-Formel*,
+  dissertation, Göttingen, 1979: the bound on $R_4$.

@@ -1,0 +1,613 @@
+# High precision: fixed point over wide integers
+
+A binary64 holds sixteen digits, and a zero of $\zeta$ found in binary64 is known no better than
+that. This file carries the arithmetic that goes further: real numbers as 256-bit integers read in
+units of $2^{-224}$, the elementary functions over them, $\zeta(s)$ by Euler–Maclaurin summation, and
+a secant iteration in the complex plane that walks a zero out to fifty digits and more. It also
+supplies the one table the Riemann–Siegel formula needs and binary64 cannot compute for itself, the
+Taylor coefficients of $\Psi$ at the end of the file.
+
+    import sysl.math.complex.Complex
+
+## The number format
+
+A `Fix` $x$ is stored as the integer $X = \lfloor x \cdot 2^{F} \rfloor$ in an `i256`, with
+
+$$
+F = 224, \qquad |x| < 2^{31}, \qquad \text{resolution } 2^{-224} \approx 3.7 \times 10^{-68} .
+$$
+
+Thirty-one integer bits are enough for every quantity below: the largest is a phase $t \ln n$ before
+it is reduced modulo $2\pi$.
+
+    /** The number of fraction bits of a `Fix`. */
+    const FRAC: int = 224
+
+    /** A real number in units of 2^-224. */
+    struct Fix derives Eq, Ord
+        raw: i256
+
+        to_real(self) -> real = real(self.raw) / real(i256(1) << FRAC)
+
+        abs(self) -> Fix = if self.raw < 0 then Fix(-self.raw) else self
+
+Rounding to the nearest integer adds one half, $2^{F-1}$, and drops the fraction: an arithmetic shift
+rounds toward $-\infty$, so this is $\lfloor x + \tfrac12 \rfloor$ for either sign.
+
+        /** The nearest integer. */
+        round_int(self) -> int = int((self.raw + (i256(1) << (FRAC - 1))) >> FRAC)
+
+        /** `self / 2^k`. */
+        shr(self, k: int) -> Fix = Fix(self.raw >> k)
+
+A decimal expansion is read off the fraction a digit at a time: with $f_0 = \{|x|\}$,
+
+$$
+d_k = \lfloor 10 f_{k-1} \rfloor, \qquad f_k = \{ 10 f_{k-1} \} ,
+$$
+
+which in integers is a multiplication by ten, a shift for the digit and a mask for what is left.
+The digits are truncated, not rounded.
+
+        /** The value written out to `places` decimal places, truncated. */
+        digits(self, places: int) -> string
+            val mask = (i256(1) << FRAC) - 1
+            val magnitude = if self.raw < 0 then -self.raw else self.raw
+            var text = if self.raw < 0 then "-" else ""
+            var f = magnitude & mask
+
+            text += int(magnitude >> FRAC).to_string()
+            text += "."
+
+            for _ in 0..<places
+                f *= 10
+                text += int(f >> FRAC).to_string()
+                f &= mask
+
+            text
+        end digits
+    end Fix
+
+Sums, differences and negation are the integers' own, and exact.
+
+    impl Add for Fix
+        add(self, rhs: Fix) -> Fix = Fix(self.raw + rhs.raw)
+
+    impl Sub for Fix
+        sub(self, rhs: Fix) -> Fix = Fix(self.raw - rhs.raw)
+
+    impl Neg for Fix
+        neg(self) -> Fix = Fix(-self.raw)
+
+A product of two numbers in units of $2^{-F}$ is in units of $2^{-2F}$:
+
+$$
+x y \cdot 2^{F} = \frac{X Y}{2^{F}} ,
+$$
+
+so $XY$ is formed at 512 bits, where it cannot overflow, and shifted back. The shift discards up to
+one unit of $2^{-224}$, and that is the whole rounding error of a multiplication.
+
+    impl Mul for Fix
+        mul(self, rhs: Fix) -> Fix = Fix(i256((i512(self.raw) * i512(rhs.raw)) >> FRAC))
+
+    impl Mul[int] for Fix
+        mul(self, k: int) -> Fix = Fix(self.raw * i256(k))
+
+A quotient goes the other way, $\dfrac{x}{y} \cdot 2^{F} = \dfrac{X \cdot 2^{F}}{Y}$, with the
+dividend widened before it is shifted.
+
+    impl Div for Fix
+        div(self, rhs: Fix) -> Fix = Fix(i256((i512(self.raw) << FRAC) / i512(rhs.raw)))
+
+    impl Div[int] for Fix
+        div(self, k: int) -> Fix = Fix(self.raw / i256(k))
+
+    impl Display for Fix
+        display(self, out: *Writer, fmt: FormatSpec) = out.write(self.digits(60).bytes)
+
+    /** The integer `n`. */
+    fix(n: int) -> Fix = Fix(i256(n) << FRAC)
+
+    /** `n / d`, rounded toward zero. */
+    ratio(n: int, d: int) -> Fix = Fix((i256(n) << FRAC) / i256(d))
+
+A numeral $w.d_1 d_2 \ldots d_k$ is $w + D / 10^{k}$ with $D$ the integer its fraction digits spell.
+Sixty-seven digits are read, since $10^{67} < 2^{223}$ keeps $D \cdot 2^{F}$ inside 512 bits, and
+the quotient is truncated.
+
+    /** A decimal numeral, `-14.1347…`, of which the first 67 fraction digits are read. */
+    parse_fix(text: string) -> Fix
+        var whole: i256 = 0
+        var num: u512 = 0
+        var den: u512 = 1
+        var places = 0
+        var seen_point = false
+        var negative = false
+
+        for b in text.bytes
+            if b == u8('-')
+                negative = true
+            elif b == u8('.')
+                seen_point = true
+            elif u8('0') <= b <= u8('9') && !seen_point
+                whole = whole * 10 + i256(b - u8('0'))
+            elif u8('0') <= b <= u8('9') && places < 67
+                num = num * 10 + u512(b - u8('0'))
+                den *= 10
+                places += 1
+
+        val magnitude = Fix((whole << FRAC) + i256((num << FRAC) / den))
+
+        if negative then -magnitude else magnitude
+    end parse_fix
+
+## Logarithms and $\pi$
+
+Both constants come from series in an inverse integer, which a fixed-point number divides by exactly.
+The inverse hyperbolic tangent gives the logarithms,
+
+$$
+\operatorname{artanh} \frac{1}{k} = \sum_{j \ge 0} \frac{1}{(2j+1)\, k^{2j+1}},
+\qquad
+\ln \frac{n}{n-1} = 2 \operatorname{artanh} \frac{1}{2n-1} ,
+$$
+
+every term positive, each smaller than the last by $k^{2}$. The sum stops when a term is below the
+last bit.
+
+    /** `atanh(1/k)` by its series, every term of one sign. */
+    private atanh_inv(k: int) -> Fix
+        var power = ratio(1, k)
+        var sum = power
+        var j = 1
+
+        loop
+            power = power / (k * k)
+
+            if power.raw == 0 then break
+
+            sum = sum + power / (2 * j + 1)
+            j += 1
+
+        sum
+    end atanh_inv
+
+Gregory's series is the same with alternating signs, and Machin's formula turns it into $\pi$:
+
+$$
+\arctan \frac{1}{k} = \sum_{j \ge 0} \frac{(-1)^{j}}{(2j+1)\, k^{2j+1}},
+\qquad
+\frac{\pi}{4} = 4 \arctan \frac{1}{5} - \arctan \frac{1}{239} .
+$$
+
+    /** `atan(1/k)` by Gregory's series. */
+    private atan_inv(k: int) -> Fix
+        var power = ratio(1, k)
+        var sum = power
+        var j = 1
+
+        loop
+            power = -power / (k * k)
+
+            if power.raw == 0 then break
+
+            sum = sum + power / (2 * j + 1)
+            j += 1
+
+        sum
+    end atan_inv
+
+## Complex numbers
+
+The library's `Complex[F]` is generic over the floating-point widths (`F: Float`), and a `Fix` is not
+one of those, so the complex numbers of this file are a pair of their own.
+
+    /** A complex number of two `Fix` parts. */
+    struct CFix
+        re: Fix
+        im: Fix
+
+        to_complex(self) -> Complex[real] = Complex(self.re.to_real(), self.im.to_real())
+
+    impl Add for CFix
+        add(self, rhs: CFix) -> CFix = CFix(self.re + rhs.re, self.im + rhs.im)
+
+    impl Add[int] for CFix
+        add(self, k: int) -> CFix = CFix(self.re + fix(k), self.im)
+
+    impl Sub for CFix
+        sub(self, rhs: CFix) -> CFix = CFix(self.re - rhs.re, self.im - rhs.im)
+
+    impl Neg for CFix
+        neg(self) -> CFix = CFix(-self.re, -self.im)
+
+    impl Mul for CFix
+        mul(self, rhs: CFix) -> CFix =
+            CFix(self.re * rhs.re - self.im * rhs.im, self.re * rhs.im + self.im * rhs.re)
+
+    impl Mul[Fix] for CFix
+        mul(self, k: Fix) -> CFix = CFix(self.re * k, self.im * k)
+
+    impl Mul[int] for CFix
+        mul(self, k: int) -> CFix = CFix(self.re * k, self.im * k)
+
+Division is where fixed point needs care. The textbook quotient divides by $c^2 + d^2$, and near a
+zero of $\zeta$ the divisor $c + di$ is a difference of two values of order $10^{-30}$: its squared
+magnitude is below the last bit, and every digit would be lost. Smith's algorithm divides the smaller
+part of the divisor by the larger first. For $|c| \ge |d|$, with $r = d / c$,
+
+$$
+\frac{a + bi}{c + di} = \frac{(a + b r) + (b - a r)\, i}{c + d r} ,
+$$
+
+and the mirror image otherwise. Every intermediate is of the size of an operand or of the answer, so
+the quotient of two numbers of order $10^{-30}$ keeps the digits they have.
+
+    impl Div for CFix
+        div(self, rhs: CFix) -> CFix
+            if rhs.re.abs() >= rhs.im.abs()
+                val r = rhs.im / rhs.re
+                val d = rhs.re + rhs.im * r
+
+                CFix((self.re + self.im * r) / d, (self.im - self.re * r) / d)
+            else
+                val r = rhs.re / rhs.im
+                val d = rhs.re * r + rhs.im
+
+                CFix((self.re * r + self.im) / d, (self.im * r - self.re) / d)
+
+    impl Div[int] for CFix
+        div(self, k: int) -> CFix = CFix(self.re / k, self.im / k)
+
+## The elementary functions
+
+The functions read a few constants and two tables, gathered in one value: $\pi$, $\ln 2$, the
+logarithms $\ln n$ for every $n$ up to the cut-off of the Euler–Maclaurin sum, and the numbers
+$B_{2k} / (2k)!$.
+
+    /** How many Bernoulli terms the Euler–Maclaurin tail carries. */
+    const HP_TERMS: int = 48
+
+    /** The constants and tables the elementary functions read. */
+    struct Hp
+        pi: Fix
+        ln2: Fix
+        logs: []Fix
+        bern: []Fix
+
+### The exponential
+
+The argument is reduced twice. First by a multiple of $\ln 2$, then by $2^{8}$:
+
+$$
+x = n \ln 2 + r, \quad |r| \le \tfrac12 \ln 2, \qquad
+e^{x} = 2^{n} \left( e^{r / 256} \right)^{256} .
+$$
+
+        /** `e^x`, for an answer below 2^31. */
+        exp(self, x: Fix) -> Fix
+            val n = (x / self.ln2).round_int()
+            val r = (x - self.ln2 * n).shr(8)
+
+With $|r / 256| < 1.4 \times 10^{-3}$ the Taylor series $\sum_k (r/256)^{k} / k!$ loses nearly three
+digits a term and ends, below the last bit, after about twenty-five.
+
+            var term = fix(1)
+            var sum = fix(1)
+            var k = 1
+
+            loop
+                term = term * r / k
+
+                if term.raw == 0 then break
+
+                sum = sum + term
+                k += 1
+
+Eight squarings undo the second reduction. Each doubles the relative error, so the $2^{-224}$ of the
+series becomes $2^{-216}$, sixty-five digits, and the shift by $n$ is exact.
+
+            for _ in 0..<8 do sum = sum * sum
+
+            if n >= 0 then Fix(sum.raw << n) else Fix(sum.raw >> -n)
+        end exp
+
+### Sine and cosine
+
+The argument is reduced to $r = x - 2\pi \left\lfloor x / 2\pi \right\rceil$, within $\pi$ of zero.
+The multiple of $2\pi$ carries the error of $\pi$ times its size, about $2^{-224} \cdot 200$ at the
+largest phase used here, which is nothing. Then both series are summed together,
+
+$$
+\cos r = \sum_{j \ge 0} \frac{(-1)^{j} r^{2j}}{(2j)!}, \qquad
+\sin r = \sum_{j \ge 0} \frac{(-1)^{j} r^{2j+1}}{(2j+1)!} ,
+$$
+
+each term from the one before by a multiplication by $-r^{2}$ and a division by two consecutive
+integers. The largest term is $\pi^{3} / 3! \approx 5$, so the alternation costs under a digit.
+
+        /** `(sin x, cos x)`. */
+        sincos(self, x: Fix) -> (Fix, Fix)
+            val two_pi = self.pi * 2
+            val r = x - two_pi * (x / two_pi).round_int()
+            val r2 = r * r
+            var sin_term = r
+            var cos_term = fix(1)
+            var s = r
+            var c = fix(1)
+            var j = 1
+
+            loop
+                cos_term = -(cos_term * r2) / ((2 * j - 1) * (2 * j))
+                sin_term = -(sin_term * r2) / ((2 * j) * (2 * j + 1))
+
+                if cos_term.raw == 0 && sin_term.raw == 0 then break
+
+                c = c + cos_term
+                s = s + sin_term
+                j += 1
+
+            (s, c)
+        end sincos
+
+### Integer powers
+
+For $s = \sigma + it$ and an integer $n$ of the table,
+
+$$
+n^{-s} = e^{-\sigma \ln n} \left( \cos (t \ln n) - i \sin (t \ln n) \right) .
+$$
+
+        /** `n^-s` for an integer `n` within the table of logarithms. */
+        npow(self, n: int, s: CFix) -> CFix
+            val l = self.logs[n]
+            val magnitude = self.exp(-(s.re * l))
+            val (sn, cs) = self.sincos(s.im * l)
+
+            CFix(magnitude * cs, -(magnitude * sn))
+
+## $\zeta(s)$ by Euler–Maclaurin summation
+
+The Euler–Maclaurin formula applied to $f(x) = x^{-s}$ from $N$ to infinity gives, for every
+$s \ne 1$ once enough terms are taken,
+
+$$
+\zeta(s) = \sum_{n=1}^{N-1} n^{-s} + \frac{N^{-s}}{2} + \frac{N^{1-s}}{s-1}
+ + \sum_{k=1}^{K} T_k + R_K,
+\qquad
+T_k = \frac{B_{2k}}{(2k)!}\; s (s+1) \cdots (s+2k-2)\; N^{-s-2k+1} .
+$$
+
+The remainder is bounded by the first term left out, scaled by how far $s$ is from the real axis
+(Edwards, *Riemann's Zeta Function*, §6.4):
+
+$$
+|R_K| \le \left| \frac{s + 2K + 1}{\sigma + 2K + 1} \right| \, |T_{K+1}| .
+$$
+
+Since $|B_{2k}| / (2k)! \approx 2 / (2\pi)^{2k}$, consecutive terms stand in the ratio
+
+$$
+\left| \frac{T_{k+1}}{T_k} \right| \approx \frac{|s + 2k - 1|\,|s + 2k|}{(2 \pi N)^{2}} ,
+$$
+
+so the terms fall as long as $2\pi N$ exceeds $|s| + 2k$. The table of logarithms is built for
+$N = \lfloor t_{\max} \rfloor + 2K + 20$ with $K = 48$: then $|s + 2k| < N$ throughout, every ratio is
+below $(2\pi)^{-2}$, and $|T_{49}| < 2 (2\pi)^{-98} N^{-\sigma} < 10^{-77} N^{-\sigma}$, far below the
+last bit. What limits the result is rounding: $N$ powers each good to about $2^{-216}$, so the sum is
+good to roughly $2^{-216} N$, sixty-two digits at the heights used here.
+
+        /** zeta(s), for `s` of height within the table's and real part above -1. */
+        zeta(self, s: CFix) -> CFix
+            val n = int(self.logs.len) - 1
+            var sum = CFix(fix(0), fix(0))
+
+            for m in 1..<n do sum = sum + self.npow(m, s)
+
+The half term and the integral, $N^{-s}/2 + N \cdot N^{-s} / (s - 1)$:
+
+            val tail = self.npow(n, s)
+
+            sum = sum + tail / 2 + tail * n / (s - CFix(fix(1), fix(0)))
+
+The corrections are built by recurrence rather than each from scratch. Writing
+$T_k = \dfrac{B_{2k}}{(2k)!} P_k$,
+
+$$
+P_1 = \frac{s\, N^{-s}}{N}, \qquad
+P_{k+1} = P_k \, \frac{(s + 2k - 1)(s + 2k)}{N^{2}} ,
+$$
+
+and each step multiplies by a factor of modulus below one, so the $P_k$ never grow and the absolute
+error of the table entry $B_{2k} / (2k)!$ is never magnified.
+
+            var p = s * tail / n
+
+            for k in 1..HP_TERMS
+                sum = sum + p * self.bern[k]
+                p = p * (s + (2 * k - 1)) * (s + 2 * k) / (n * n)
+
+            sum
+        end zeta
+
+## Walking a zero out
+
+Given a height $t_0$ good to binary64, the zero $\rho$ of $\zeta$ nearest $\tfrac12 + i t_0$ is
+found by the secant method on the complex function itself:
+
+$$
+s_{j+1} = s_j - \zeta(s_j)\, \frac{s_j - s_{j-1}}{\zeta(s_j) - \zeta(s_{j-1})} .
+$$
+
+Nothing in the iteration holds $s_j$ to the critical line. It is free to leave, and that
+$\operatorname{Re} \rho$ comes back as $0.5$ to fifty places is a check and not an assumption.
+
+The errors of the secant method multiply, $e_{j+1} \approx C e_j e_{j-1}$. The start is
+$e_0 \approx 10^{-16}$ and a second point $10^{-9}$ away, so the errors run
+$10^{-16}, 10^{-9}, 10^{-25}, 10^{-34}, 10^{-59}$ and then to the end of the format: five or six
+evaluations of $\zeta$.
+
+        /** The zero of zeta nearest `0.5 + i t`. */
+        zero_near(self, t: real) -> CFix
+            val half = ratio(1, 2)
+            var s0 = CFix(half, parse_fix(f"${t}%.17f"))
+            var s1 = CFix(half, s0.im + ratio(1, 1000000000))
+            var f0 = self.zeta(s0)
+
+            for _ in 0..<12
+                val f1 = self.zeta(s1)
+                val df = f1 - f0
+
+                if df.re.raw == 0 && df.im.raw == 0 then break
+
+The quotient $\zeta(s_j) / (\zeta(s_j) - \zeta(s_{j-1}))$ is taken first. Near the end both values
+are of order $10^{-50}$ and the step between the arguments is as small, so the product
+$\zeta(s_j)(s_j - s_{j-1})$ would be below the last bit, while the quotient is of order one.
+
+                val step = (s1 - s0) * (f1 / df)
+
+                s0 = s1
+                f0 = f1
+                s1 = s1 - step
+
+The iteration ends when a step is below $2^{-200}$.
+
+                if step.re.abs().raw >> 24 == 0 && step.im.abs().raw >> 24 == 0 then break
+
+            s1
+        end zero_near
+
+## The Taylor coefficients of $\Psi$
+
+Every term of the Riemann–Siegel remainder is a combination of derivatives of
+
+$$
+\Psi(p) = \frac{\cos 2\pi \left( p^{2} - p - \tfrac{1}{16} \right)}{\cos 2 \pi p} ,
+$$
+
+which is entire: the zeros of the denominator at $p = \tfrac14, \tfrac34$ are zeros of the
+numerator too. About the midpoint $p = \tfrac12 + u$ both are even in $u$,
+
+$$
+\Psi\left(\tfrac12 + u\right) = \frac{-\cos \left( 2 \pi u^{2} - \tfrac{5\pi}{8} \right)}{\cos 2 \pi u}
+ = \sum_{m \ge 0} a_m u^{2m} .
+$$
+
+The numerator's series comes from the addition formula,
+
+$$
+-\cos \left( 2\pi u^{2} - \tfrac{5\pi}{8} \right)
+ = -\cos \tfrac{5\pi}{8} \cos 2\pi u^{2} - \sin \tfrac{5\pi}{8} \sin 2 \pi u^{2}
+ = \sum_{m \ge 0} \nu_m u^{2m},
+\qquad
+\nu_m = \mp \frac{(2\pi)^{m}}{m!} \times
+ \begin{cases} \cos \tfrac{5\pi}{8} & m \text{ even} \\ \sin \tfrac{5\pi}{8} & m \text{ odd} \end{cases}
+$$
+
+with the sign $-$ where $\lfloor m/2 \rfloor$ is even and $+$ where it is odd. The denominator is
+$\sum_m c_m u^{2m}$ with $c_m = (-1)^{m} (2\pi)^{2m} / (2m)!$, and the quotient is found by
+comparing coefficients in $\Psi \cdot \cos 2\pi u = \text{numerator}$:
+
+$$
+a_m = \nu_m - \sum_{j=1}^{m} c_j \, a_{m-j} .
+$$
+
+This recurrence is the reason the table is computed here. The $a_m$ of an entire function fall away
+faster than any power, but the recurrence also carries the solution $1 / \cos 2\pi u$ of its
+homogeneous form, whose coefficients grow like $4^{2m} = 16^{m}$ (its nearest pole is at
+$u = \tfrac14$). Any rounding error is amplified at that rate: four bits a coefficient. In binary64
+the fifty-three bits would be gone by $m = 13$; here thirty-six coefficients cost $144$ of the $224$
+bits, and what is left is more than a binary64 can hold.
+
+        /** The first `count` coefficients `a_m` of `Psi(1/2 + u) = sum a_m u^(2m)`. */
+        psi_taylor(self, count: int) -> []Fix
+            val two_pi = self.pi * 2
+            val (s5, c5) = self.sincos(self.pi * 5 / 8)
+            var a: []Fix = [fix(0); count]
+            var cosine: []Fix = [fix(0); count]
+            var power = fix(1)
+
+            cosine[0] = fix(1)
+
+            for m in 1..<count
+                cosine[m] = -(cosine[m - 1] * two_pi * two_pi) / ((2 * m - 1) * (2 * m))
+
+            for m in 0..<count
+
+`power` is $(2\pi)^{m} / m!$, and `value` starts as $\nu_m$.
+
+                if m > 0 then power = power * two_pi / m
+
+                val part = if m % 2 == 0 then c5 * power else s5 * power
+                var value = if (m / 2) % 2 == 0 then -part else part
+
+                for j in 1..m do value = value - cosine[j] * a[m - j]
+
+                a[m] = value
+
+            a
+        end psi_taylor
+    end Hp
+
+## Building the tables
+
+$\ln 2 = 2 \operatorname{artanh} \tfrac13$, and each further logarithm is the one before plus
+$2 \operatorname{artanh} \tfrac{1}{2n-1}$. The errors add, one unit of $2^{-224}$ or so a step, which
+at $n$ of a few hundred is still sixty-four digits.
+
+    /** The tables for arguments of height up to `height`. */
+    hp(height: real) -> Hp
+        val n = int(height) + 2 * HP_TERMS + 20
+        val ln2 = atanh_inv(3) * 2
+        var logs: []Fix = [fix(0); n + 1]
+
+        logs[2] = ln2
+
+        for m in 3..n do logs[m] = logs[m - 1] + atanh_inv(2 * m - 1) * 2
+
+The Bernoulli numbers come from their generating function. With $b_j = B_j / j!$,
+
+$$
+\frac{x}{e^{x} - 1} = \sum_{j \ge 0} b_j x^{j}
+\quad\Longrightarrow\quad
+\sum_{j=0}^{m} \frac{b_j}{(m + 1 - j)!} = 0 \quad (m \ge 1),
+\qquad
+b_m = -\sum_{j=0}^{m-1} \frac{b_j}{(m + 1 - j)!} .
+$$
+
+Unlike the recurrence for $\Psi$, this one is stable in absolute terms: the weights
+$\tfrac{1}{2!} + \tfrac{1}{3!} + \cdots$ sum to $e - 2 < 1$, so an error in the earlier $b_j$ comes
+through smaller, and every entry is good to a few units of $2^{-224}$. Absolute accuracy is what the
+Euler–Maclaurin sum needs, since the factors $P_k$ that multiply the entries never exceed one.
+
+        val count = 2 * HP_TERMS + 1
+        var inverse_factorial: []Fix = [fix(1); count + 2]
+        var b: []Fix = [fix(0); count]
+        var bern: []Fix = [fix(0); HP_TERMS + 1]
+
+        for i in 1..count + 1 do inverse_factorial[i] = inverse_factorial[i - 1] / i
+
+        b[0] = fix(1)
+
+        for m in 1..<count
+            var sum = fix(0)
+
+            for j in 0..<m do sum = sum - b[j] * inverse_factorial[m + 1 - j]
+
+            b[m] = sum
+
+        for k in 1..HP_TERMS do bern[k] = b[2 * k]
+
+Machin's formula, $\pi = 16 \arctan \tfrac15 - 4 \arctan \tfrac{1}{239}$, completes the value.
+
+        Hp(atan_inv(5) * 16 - atan_inv(239) * 4, ln2, logs, bern)
+    end hp
+
+## References
+
+- H. M. Edwards, *Riemann's Zeta Function*, Academic Press, 1974: §6.4 for the Euler–Maclaurin
+  evaluation of $\zeta$ and its remainder.
+- R. L. Smith, "Algorithm 116: Complex division", *Communications of the ACM* 5 (1962), 435.
+- A. M. Odlyzko, *Tables of zeros of the Riemann zeta function*,
+  <https://www.dtc.umn.edu/~odlyzko/zeta_tables/>: the digits the zeros here are checked against.
