@@ -61,12 +61,12 @@ $$
 which is $2.6 \times 10^{-13}$ at $t = 9$ and $1.1 \times 10^{-14}$ at $t = 10$: visible in
 binary64 at the bottom of the range, and gone by $t = 12$.
 
-The function is generic over the width. In a body that does not know its width a constant is written
-as a conversion, `F(2.0)`, which the compiler folds at each instantiation.
+The function is generic over the width: a literal beside a value of the width `F` takes that width,
+and a coefficient from the table, which is stored as binary64, is converted with `F(c)`.
 
     /** theta(t) at the width of `t`, for t of 9 and above. */
     theta[F: Float](t: F) -> F
-        val half = t / F(2.0)
+        val half = t / 2.0
         val inverse = F.one() / t
         var power = inverse
 
@@ -75,7 +75,7 @@ precision goes for large $t$: the two terms of order $t \ln t$ are each rounded 
 $\theta$ is known to about $\varepsilon\, t \ln t$ absolutely, which at $t = 10^{6}$ is $10^{-9}$ in
 binary64 and of the order of a radian in binary32.
 
-        var sum = half * (half / F.pi()).ln() - half - F.pi() / F(8.0)
+        var sum = half * (half / F.pi()).ln() - half - F.pi() / 8.0
 
 Then the series, $\sum_k c_k t^{-(2k-1)}$, each power from the last by $t^{-2}$.
 
@@ -85,7 +85,7 @@ Then the series, $\sum_k c_k t^{-(2k-1)}$, each power from the last by $t^{-2}$.
 
 And the exponentially small term, $\tfrac12 \arctan e^{-\pi t}$.
 
-        sum + (-F.pi() * t).exp().atan() / F(2.0)
+        sum + (-F.pi() * t).exp().atan() / 2.0
 
 ## Gram points
 

@@ -93,9 +93,9 @@ it.
 
         /** Z(t) by the Riemann–Siegel formula, at the width of `t`. */
         z[F: Float](self, t: F) -> F
-            val tau = (t / (F(2.0) * F.pi())).sqrt()
+            val tau = (t / (F.pi() * 2.0)).sqrt()
             val n = int(tau.floor())
-            val u = tau - tau.floor() - F(0.5)
+            val u = tau - tau.floor() - 0.5
             val phase = theta(t)
             var sum = F.zero()
 
@@ -131,7 +131,7 @@ Last the factor $(-1)^{N-1} \tau^{-1/2}$, and the two halves together.
 
             remainder = remainder / tau.sqrt()
 
-            F(2.0) * sum + (if n % 2 == 1 then remainder else -remainder)
+            sum * 2.0 + (if n % 2 == 1 then remainder else -remainder)
         end z
     end Siegel
 
