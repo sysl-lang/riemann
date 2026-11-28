@@ -48,7 +48,8 @@ certified by Turing's method: every zero up to T is simple and on the critical l
 
 The mathematics is written as literate programs: each `.lsysl` file is a Markdown document whose
 indented blocks are the program, with every formula directly above the lines that compute it. The
-compiler reads them as they are.
+compiler reads them as they are. GitHub shows a `.lsysl` file as plain text; any Markdown viewer
+with LaTeX math renders one as the paper it is.
 
 | file | what it derives and computes |
 |---|---|
