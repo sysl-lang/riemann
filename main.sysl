@@ -48,10 +48,10 @@ private show_zeros(first: int, count: int) -> Result[unit, string]
 
     val w = zeros(gram(first + count)).numbered(first, count)
 
-    for i in 0..<w.zeros.len do print(f"${first + int(i)}%9d  ${w.zeros[i]}%.12f")
+    for i in 0..<w.zeros.len do println(f"${first + int(i)}%9d  ${w.zeros[i]}%.12f")
 
     if w.certified
-        print(s"certified: N(g_${w.to}) = ${w.to + 1} by Turing's method, every zero between simple and on the line")
+        println(s"certified: N(g_${w.to}) = ${w.to + 1} by Turing's method, every zero between simple and on the line")
         Ok(())
     else
         Err(s"not certified: ${w.short_blocks} Gram blocks did not show their zeros")
@@ -59,10 +59,10 @@ private show_zeros(first: int, count: int) -> Result[unit, string]
 private show_z(t: real) -> Result[unit, string]
     if t < 9.0 then return Err("<t> is at least 9, where the series for theta is good")
 
-    print(s"theta(t)        = ${theta(t)}")
-    print(s"Z(t)            = ${zeros(t).z(t)}")
-    print(s"Z(t) from zeta  = ${z_slow(t)}")
-    print(s"zeta(1/2 + it)  = ${zeta(Complex(0.5, t))}")
+    println(s"theta(t)        = ${theta(t)}")
+    println(s"Z(t)            = ${zeros(t).z(t)}")
+    println(s"Z(t) from zeta  = ${z_slow(t)}")
+    println(s"zeta(1/2 + it)  = ${zeta(Complex(0.5, t))}")
     Ok(())
 
 private show_psi(x: real, count: int) -> Result[unit, string]
@@ -70,7 +70,7 @@ private show_psi(x: real, count: int) -> Result[unit, string]
 
     val e = explicit(first_zeros(count)?)
 
-    print(f"psi($x) = ${e.psi(x, cpu_count())}%.6f  (over $count zeros, to height ${e.gamma[e.gamma.len - 1]}%.3f)")
+    println(f"psi($x) = ${e.psi(x, cpu_count())}%.6f  (over $count zeros, to height ${e.gamma[e.gamma.len - 1]}%.3f)")
     Ok(())
 
 private show_pi(x: real, count: int) -> Result[unit, string]
@@ -79,8 +79,8 @@ private show_pi(x: real, count: int) -> Result[unit, string]
     val e = explicit(first_zeros(count)?)
     val value = e.prime_pi(x, cpu_count())
 
-    print(f"pi($x) = ${value}%.6f  (over $count zeros, to height ${e.gamma[e.gamma.len - 1]}%.3f)")
-    print(f"li($x) = ${li(x)}%.6f, J($x) = ${e.big_j(x, cpu_count())}%.6f")
+    println(f"pi($x) = ${value}%.6f  (over $count zeros, to height ${e.gamma[e.gamma.len - 1]}%.3f)")
+    println(f"li($x) = ${li(x)}%.6f, J($x) = ${e.big_j(x, cpu_count())}%.6f")
     Ok(())
 
 private verify(height: real) -> Result[unit, string]
@@ -89,11 +89,11 @@ private verify(height: real) -> Result[unit, string]
     val (n, certified) = zeros(height).count(height)
     val smooth = smooth_count(height)
 
-    print(s"N($height) = $n")
-    print(f"Riemann-von Mangoldt: theta(T)/pi + 1 = ${smooth}%.6f, so S(T) = ${real(n) - smooth}%.6f")
+    println(s"N($height) = $n")
+    println(f"Riemann-von Mangoldt: theta(T)/pi + 1 = ${smooth}%.6f, so S(T) = ${real(n) - smooth}%.6f")
 
     if certified
-        print("certified by Turing's method: every zero up to T is simple and on the critical line")
+        println("certified by Turing's method: every zero up to T is simple and on the critical line")
         Ok(())
     else
         Err("not certified: a Gram block did not show its zeros")
